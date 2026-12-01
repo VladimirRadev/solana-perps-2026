@@ -24,6 +24,7 @@ import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAd
 import {
   GAS_TOPIC,
   PM_AMM_ID,
+  WINDOW_SECS,
   SOL_USD_PUSH,
   USDC_MINT,
   authorityPda,
@@ -98,6 +99,8 @@ function recordSample(publishTime: number, price: number) {
   writeFileSync(samplesFile, JSON.stringify(samples));
 }
 
+const warned = new Set<string>();
+
 /** Resolve every open market whose expiry has passed, using the Pyth price now on chain if it is in the window. */
 async function resolveDue(records: StrikeRecord[], publishTime: number, now: number) {
   const due = records.filter((r) => r.status === 0 && r.endTs <= now && inWindow(publishTime, r.endTs));
@@ -113,8 +116,10 @@ async function resolveDue(records: StrikeRecord[], publishTime: number, now: num
       log(`resolve failed (${batch.length} markets, will retry):`, (e as Error).message.split("\n")[0]);
     }
   }
-  const stale = records.filter((r) => r.status === 0 && now > r.endTs + 600);
-  if (stale.length) log(`WARNING ${stale.length} market(s) missed the 600 s oracle window; creator fallback opens 24 h after expiry`);
+  for (const r of records.filter((r) => r.status === 0 && now > r.endTs + WINDOW_SECS && !warned.has(r.market.toBase58()))) {
+    warned.add(r.market.toBase58());
+    log(`WARNING market ${r.market.toBase58()} missed the ${WINDOW_SECS} s oracle window; creator fallback opens 24 h after expiry`);
+  }
 }
 
 /** Open the strike ladder for each upcoming expiry that has no markets yet. */
@@ -267,7 +272,7 @@ async function tick() {
     if (!acc) throw new Error("Pyth SOL/USD push account missing");
     const p = decodePyth(Buffer.from(acc.data));
     recordSample(p.publishTime, p.price);
-    const anyDue = records.some((r) => r.status === 0 && r.endTs <= now);
+    const anyDue = records.some((r) => r.status === 0 && r.endTs <= now && now <= r.endTs + WINDOW_SECS + 60);
     if (now - lastRecordsAt > 30 || anyDue) {
       records = await fetchRecords(conn);
       lastRecordsAt = now;

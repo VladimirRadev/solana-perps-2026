@@ -7,6 +7,7 @@ import {
   SOL_USD_PUSH,
   TOKEN_PROGRAM_ID,
   USDC_MINT,
+  WINDOW_SECS,
   authorityPda,
   decodePyth,
   fetchRecords,
@@ -35,7 +36,7 @@ let recCache: { at: number; recs: StrikeRecord[] } = { at: 0, recs: [] };
 /** One board refresh: records (cached 30 s unless an expiry passed), live pm-AMM markets, Pyth price. 3 RPC calls. */
 export async function loadBoard(): Promise<Board> {
   const now = Date.now() / 1000;
-  const expiryPassed = recCache.recs.some((r) => r.status === 0 && r.endTs <= now);
+  const expiryPassed = recCache.recs.some((r) => r.status === 0 && r.endTs <= now && now <= r.endTs + WINDOW_SECS + 60);
   if (now - recCache.at > 30 || expiryPassed) recCache = { at: now, recs: await fetchRecords(conn) };
   const recs = recCache.recs;
   // pm-AMM accounts only for markets that are open or settled in the last 6 hours (history uses the records)
