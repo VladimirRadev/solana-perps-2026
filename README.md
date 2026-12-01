@@ -74,8 +74,9 @@ Pyth push feed is an on-chain account, so settlement is a pure on-chain check wi
    little devnet SOL for fees (pm-AMM faucet, or the Strike gas station when the faucet is out of SOL).
 2. On **Trade**, pick a size and tap **Higher** or **Lower** on any strike.
 3. **Portfolio** shows your shares, their value and the payout if right; sell any time before expiry.
-4. After the hour, the market settles from Pyth within seconds (**Settled** shows the price, publish time and who
-   settled it). Claim on **Portfolio**.
+4. After the hour, the market settles from Pyth within about 40 seconds: the next Pyth update after expiry (about
+   every 32 s on devnet) plus one keeper tick. **Settled** shows the price, publish time and who settled it. Claim on
+   **Portfolio**.
 5. **Hedge** sizes a hedge for a perp position; **Stats** shows the numbers, read from chain.
 
 Phantom or Solflare work too (wallet menu, switch the wallet to devnet).
