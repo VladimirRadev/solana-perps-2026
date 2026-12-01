@@ -1,0 +1,51 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { normCdf, fairYesProb, seedBps, realizedVol, ladderStrikes, hedgePlan, SECONDS_PER_YEAR } from "./pricing.ts";
+
+const near = (a: number, b: number, eps: number) => assert.ok(Math.abs(a - b) <= eps, `${a} vs ${b}`);
+
+test("normal CDF matches known quantiles", () => {
+  near(normCdf(0), 0.5, 1e-7);
+  near(normCdf(1.959964), 0.975, 1e-6);
+  near(normCdf(-1), 1 - normCdf(1), 1e-9);
+});
+
+test("fair price: at the money is just under 50%, falls as the strike rises, collapses at expiry", () => {
+  const atm = fairYesProb(73.4, 73.4, 0.65, 3600);
+  assert.ok(atm < 0.5 && atm > 0.497, String(atm));
+  assert.ok(fairYesProb(73.4, 74, 0.65, 3600) < atm);
+  assert.ok(fairYesProb(73.4, 72.8, 0.65, 3600) > atm);
+  assert.equal(fairYesProb(73.4, 73, 0.65, 0), 1);
+  assert.equal(fairYesProb(73.4, 74, 0.65, 0), 0);
+});
+
+test("seed price is clamped to the pm-AMM range 1%..99%", () => {
+  assert.equal(seedBps(0.5), 5000);
+  assert.equal(seedBps(0.0001), 100);
+  assert.equal(seedBps(0.99999), 9900);
+});
+
+test("realised vol recovers a known volatility and falls back with few samples", () => {
+  const r = 0.001, dt = 32;
+  const s = Array.from({ length: 200 }, (_, i) => ({ t: i * dt, p: 73 * Math.exp((i % 2 ? -1 : 1) * r * (i % 2)) }));
+  // alternating up/down moves of size r every dt seconds
+  const alt = Array.from({ length: 200 }, (_, i) => ({ t: i * dt, p: i % 2 ? 73 * Math.exp(r) : 73 }));
+  near(realizedVol(alt), r * Math.sqrt(SECONDS_PER_YEAR / dt), 1e-9);
+  assert.equal(realizedVol(s.slice(0, 5)), 0.65);
+  assert.equal(realizedVol(alt.map((x) => ({ ...x, p: 73 }))), 0.3); // flat price -> floor
+});
+
+test("ladder brackets spot and rounds to 10 cents", () => {
+  assert.deepEqual(ladderStrikes(73.39, 0.65, 7200), [72.8, 73.4, 74]);
+  assert.deepEqual(ladderStrikes(73.39, 0.65, 7200, [0, 0]), [73.4]);
+});
+
+test("hedge plan offsets the perp loss at the strike", () => {
+  const h = hedgePlan({ side: "long", sizeSol: 10, entry: 75, strike: 72, tokenPrice: 0.2 })!;
+  assert.equal(h.buy, "NO");
+  near(h.lossAtStrike, 30, 1e-9);
+  near(h.tokens * (1 - 0.2), 30, 1e-9); // net payout covers the loss
+  near(h.cost, 7.5, 1e-9);
+  assert.equal(hedgePlan({ side: "short", sizeSol: 1, entry: 75, strike: 72, tokenPrice: 0.5 }), null);
+  assert.equal(hedgePlan({ side: "short", sizeSol: 2, entry: 70, strike: 72, tokenPrice: 0.5 })!.buy, "YES");
+});

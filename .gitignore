@@ -6,3 +6,4 @@ target/
 *keypair*.json
 test-ledger/
 graphify-out/
+keeper/state/

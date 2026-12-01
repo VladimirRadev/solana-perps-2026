@@ -1,0 +1,204 @@
+// Strike keeper: one process that (1) opens a ladder of "SOL above $K" markets for each upcoming hourly expiry,
+// seeded at the model fair price and funded with liquidity, (2) resolves every expired market through the Strike
+// program as soon as the first Pyth price after expiry is on chain, (3) collects its LP residuals and winnings.
+// Resolution is permissionless: if this process dies, anyone (the web app has a button) can resolve instead.
+//
+// Run: npm run keeper            (env: see CONFIG below)
+import { createRequire } from "node:module";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  ComputeBudgetProgram,
+  Connection,
+  Keypair,
+  LAMPORTS_PER_SOL,
+  PublicKey,
+  SystemProgram,
+  Transaction,
+  sendAndConfirmTransaction,
+} from "@solana/web3.js";
+import type { TransactionInstruction } from "@solana/web3.js";
+import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import {
+  PM_AMM_ID,
+  SOL_USD_PUSH,
+  USDC_MINT,
+  authorityPda,
+  createMarketIx,
+  decodePyth,
+  fetchRecords,
+  inWindow,
+  marketIdFor,
+  resolveIx,
+  strikeLabel,
+  strikeUnits,
+  timeLabel,
+} from "../shared/strike.ts";
+import type { StrikeRecord } from "../shared/strike.ts";
+import { fairYesProb, ladderStrikes, realizedVol, seedBps } from "../shared/pricing.ts";
+import type { Sample } from "../shared/pricing.ts";
+
+const require = createRequire(import.meta.url);
+const { PmAmmClient } = require("@pm-amm/sdk"); // CJS build: the ESM build breaks on BN under raw Node
+const { AnchorProvider, Wallet } = require("@anchor-lang/core");
+
+const env = (k: string, d: string) => process.env[k] ?? d;
+const CONFIG = {
+  rpc: env("RPC_URL", "https://api.devnet.solana.com"),
+  keypair: env("KEEPER_KEYPAIR", join(homedir(), ".config/solana-perps-2026/keeper.json")),
+  cadenceSecs: Number(env("CADENCE_SECS", "3600")), // one expiry every hour, on the hour (UTC)
+  horizon: Number(env("HORIZON", "2")), // keep markets open for the next N expiries (each market lives N hours)
+  offsets: env("LADDER", "-0.8,0,0.8").split(",").map(Number), // strikes at spot * exp(k * sd)
+  stepUsd: Number(env("STEP_USD", "0.1")),
+  liquidityUsdc: Number(env("LIQUIDITY_USDC", "100")),
+  pmRentLamports: Number(env("PM_RENT_LAMPORTS", String(0.05 * LAMPORTS_PER_SOL))), // rent the PDA pays per market
+  minSolForCreate: Number(env("MIN_SOL", "0.1")),
+  tickMs: Number(env("TICK_MS", "5000")),
+  create: env("CREATE", "1") === "1",
+  stateDir: env("STATE_DIR", join(dirname(fileURLToPath(import.meta.url)), "state")),
+};
+const MIN_LEAD_SECS = 420; // never open a market with less than 7 minutes to run (pm-AMM minimum is 5)
+
+const conn = new Connection(CONFIG.rpc, "confirmed");
+const keeper = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(CONFIG.keypair, "utf8"))));
+const client = PmAmmClient.fromProvider(new AnchorProvider(conn, new Wallet(keeper), { commitment: "confirmed" }), PM_AMM_ID, USDC_MINT);
+const authority = authorityPda();
+
+mkdirSync(CONFIG.stateDir, { recursive: true });
+const samplesFile = join(CONFIG.stateDir, "samples.json");
+const eventsFile = join(CONFIG.stateDir, "events.jsonl");
+const doneFile = join(CONFIG.stateDir, "collected.json");
+let samples: Sample[] = existsSync(samplesFile) ? JSON.parse(readFileSync(samplesFile, "utf8")) : [];
+const collected = new Set<string>(existsSync(doneFile) ? JSON.parse(readFileSync(doneFile, "utf8")) : []);
+
+const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(0, 19) + "Z", ...a);
+const event = (e: Record<string, unknown>) => appendFileSync(eventsFile, JSON.stringify({ at: new Date().toISOString(), ...e }) + "\n");
+
+async function send(ixs: TransactionInstruction[], cu = 400_000): Promise<string> {
+  const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: cu }), ...ixs);
+  return sendAndConfirmTransaction(conn, tx, [keeper], { commitment: "confirmed" });
+}
+
+function recordSample(publishTime: number, price: number) {
+  if (samples.length && samples[samples.length - 1].t >= publishTime) return;
+  samples.push({ t: publishTime, p: price });
+  const cutoff = publishTime - 6 * 3600; // realised vol over the last 6 hours
+  samples = samples.filter((s) => s.t >= cutoff);
+  writeFileSync(samplesFile, JSON.stringify(samples));
+}
+
+/** Resolve every open market whose expiry has passed, using the Pyth price now on chain if it is in the window. */
+async function resolveDue(records: StrikeRecord[], publishTime: number, now: number) {
+  const due = records.filter((r) => r.status === 0 && r.endTs <= now && inWindow(publishTime, r.endTs));
+  for (let i = 0; i < due.length; i += 3) {
+    const batch = due.slice(i, i + 3);
+    try {
+      const sig = await send(batch.map((r) => resolveIx(keeper.publicKey, r.market)), 200_000 * batch.length);
+      for (const r of batch) {
+        log(`resolved ${strikeLabel(r.strike)} @ ${timeLabel(r.endTs)} market=${r.market.toBase58()} sig=${sig}`);
+        event({ kind: "resolve", market: r.market.toBase58(), strike: r.strike.toString(), endTs: r.endTs, sig });
+      }
+    } catch (e) {
+      log(`resolve failed (${batch.length} markets, will retry):`, (e as Error).message.split("\n")[0]);
+    }
+  }
+  const stale = records.filter((r) => r.status === 0 && now > r.endTs + 600);
+  if (stale.length) log(`WARNING ${stale.length} market(s) missed the 600 s oracle window; creator fallback opens 24 h after expiry`);
+}
+
+/** Open the strike ladder for each upcoming expiry that has no markets yet. */
+async function createDue(records: StrikeRecord[], spot: number, now: number) {
+  const sigma = realizedVol(samples);
+  const first = Math.ceil((now + MIN_LEAD_SECS) / CONFIG.cadenceSecs) * CONFIG.cadenceSecs;
+  for (let endTs = first; endTs <= now + CONFIG.horizon * CONFIG.cadenceSecs; endTs += CONFIG.cadenceSecs) {
+    if (records.some((r) => r.endTs === endTs)) continue;
+    const tau = endTs - now;
+    for (const k of ladderStrikes(spot, sigma, tau, CONFIG.offsets, CONFIG.stepUsd)) {
+      const sol = (await conn.getBalance(keeper.publicKey)) / LAMPORTS_PER_SOL;
+      if (sol < CONFIG.minSolForCreate) {
+        log(`not creating: keeper has ${sol.toFixed(3)} SOL (< ${CONFIG.minSolForCreate}); fund ${keeper.publicKey.toBase58()}`);
+        return;
+      }
+      const strike = strikeUnits(k);
+      const prob = fairYesProb(spot, k, sigma, tau);
+      const bps = seedBps(prob);
+      const marketId = marketIdFor(endTs, strike);
+      const { ix, market } = createMarketIx({ creator: keeper.publicKey, marketId, endTs, strike, seedBps: bps });
+      const topUp = CONFIG.pmRentLamports - (await conn.getBalance(authority));
+      const ixs = [
+        ...(topUp > 0 ? [SystemProgram.transfer({ fromPubkey: keeper.publicKey, toPubkey: authority, lamports: topUp })] : []),
+        ix,
+        await client.ix.depositLiquidity({ signer: keeper.publicKey, market, amount: CONFIG.liquidityUsdc * 1e6 }),
+      ];
+      try {
+        const sig = await send(ixs, 600_000);
+        log(`created ${strikeLabel(strike)} @ ${timeLabel(endTs)} seed=${(bps / 100).toFixed(2)}% sigma=${(sigma * 100).toFixed(0)}% spot=$${spot.toFixed(3)} market=${market.toBase58()} sig=${sig}`);
+        event({ kind: "create", market: market.toBase58(), marketId: marketId.toString(), strike: strike.toString(), endTs, seedBps: bps, sigma, spot, sig });
+      } catch (e) {
+        log(`create failed ${strikeLabel(strike)} @ ${timeLabel(endTs)}:`, (e as Error).message.split("\n")[0]);
+      }
+    }
+  }
+}
+
+/** After resolution, turn the keeper's LP position into USDC: residual tokens out, then winning tokens -> USDC. */
+async function collect(records: StrikeRecord[]) {
+  for (const r of records.filter((r) => r.status !== 0 && r.creator.equals(keeper.publicKey) && !collected.has(r.market.toBase58()))) {
+    try {
+      const ixs: TransactionInstruction[] = [];
+      if (await client.fetchLpPosition(r.market, keeper.publicKey)) ixs.push(await client.ix.claimLpResiduals({ signer: keeper.publicKey, market: r.market }));
+      ixs.push(await client.ix.claimWinnings({ signer: keeper.publicKey, market: r.market }));
+      const sig = await send(ixs);
+      log(`collected LP from ${r.market.toBase58()} sig=${sig}`);
+      event({ kind: "collect", market: r.market.toBase58(), sig });
+    } catch (e) {
+      log(`collect skipped ${r.market.toBase58()}:`, (e as Error).message.split("\n")[0]);
+    }
+    collected.add(r.market.toBase58());
+    writeFileSync(doneFile, JSON.stringify([...collected]));
+  }
+}
+
+async function setup() {
+  const fees = getAssociatedTokenAddressSync(USDC_MINT, authority, true);
+  if (!(await conn.getAccountInfo(fees))) {
+    // pm-AMM sends the market creator's half of the 2% fee to this account; swaps fail without it.
+    const sig = await send([createAssociatedTokenAccountIdempotentInstruction(keeper.publicKey, fees, authority, USDC_MINT)]);
+    log(`created creator-fee account ${fees.toBase58()} sig=${sig}`);
+  }
+  log(`keeper ${keeper.publicKey.toBase58()} authority ${authority.toBase58()} rpc ${CONFIG.rpc}`);
+}
+
+let records: StrikeRecord[] = [];
+let lastRecordsAt = 0;
+let busy = false;
+
+async function tick() {
+  if (busy) return;
+  busy = true;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const acc = await conn.getAccountInfo(SOL_USD_PUSH);
+    if (!acc) throw new Error("Pyth SOL/USD push account missing");
+    const p = decodePyth(Buffer.from(acc.data));
+    recordSample(p.publishTime, p.price);
+    const anyDue = records.some((r) => r.status === 0 && r.endTs <= now);
+    if (now - lastRecordsAt > 30 || anyDue) {
+      records = await fetchRecords(conn);
+      lastRecordsAt = now;
+    }
+    await resolveDue(records, p.publishTime, now);
+    if (CONFIG.create && now - p.publishTime < 120) await createDue(records, p.price, now); // only on a fresh price
+    await collect(records);
+  } catch (e) {
+    log("tick error:", (e as Error).message.split("\n")[0]);
+  } finally {
+    busy = false;
+  }
+}
+
+await setup();
+await tick();
+setInterval(tick, CONFIG.tickMs);

@@ -1,0 +1,56 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Buffer } from "buffer";
+import { PublicKey } from "@solana/web3.js";
+import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, inWindow, pmMarketPda, recordPda, RECORD_LEN } from "./strike.ts";
+
+test("market ids are deterministic and below 2^52", () => {
+  const a = marketIdFor(1796133600, 7_350_000_000n);
+  assert.equal(a, marketIdFor(1796133600, 7_350_000_000n));
+  assert.notEqual(a, marketIdFor(1796133600, 7_360_000_000n));
+  assert.ok(a < 1n << 52n);
+});
+
+test("strike units are whole cents", () => {
+  assert.equal(strikeUnits(73.4), 7_340_000_000n);
+  assert.equal(strikeUnits(73.456), 7_346_000_000n);
+});
+
+test("create instruction encodes the program layout", () => {
+  const creator = new PublicKey("7sFYtdtvdurK2C4DxN92FxLdURC3T9vyit1rSvegazpE");
+  const { ix, market } = createMarketIx({ creator, marketId: 42n, endTs: 1796133600, strike: 7_350_000_000n, seedBps: 4321 });
+  assert.equal(ix.data.length, 27);
+  assert.equal(ix.data[0], 0);
+  assert.equal(ix.data.readBigUInt64LE(1), 42n);
+  assert.equal(ix.data.readBigInt64LE(9), 1796133600n);
+  assert.equal(ix.data.readBigInt64LE(17), 7_350_000_000n);
+  assert.equal(ix.data.readUInt16LE(25), 4321);
+  assert.equal(ix.keys.length, 15);
+  assert.ok(market.equals(pmMarketPda(42n)));
+  assert.ok(ix.keys[2].pubkey.equals(recordPda(market)));
+});
+
+test("record decoder reads the Rust layout", () => {
+  const d = Buffer.alloc(RECORD_LEN);
+  d.write("strike01");
+  d[9] = 1; d[10] = 2; d.writeUInt16LE(4321, 11);
+  d.fill(1, 16, 48); d.fill(2, 48, 80);
+  d.writeBigUInt64LE(42n, 80); d.writeBigInt64LE(7_350_000_000n, 88); d.writeBigInt64LE(1796133600n, 96);
+  d.writeBigInt64LE(7_300_000_000n, 112); d.writeBigInt64LE(1796133617n, 128); d.fill(3, 152, 184);
+  const r = decodeRecord(PublicKey.default, d)!;
+  assert.equal(r.status, 1); assert.equal(r.outcome, 2); assert.equal(r.seedBps, 4321);
+  assert.equal(r.marketId, 42n); assert.equal(r.strike, 7_350_000_000n); assert.equal(r.endTs, 1796133600);
+  assert.equal(r.settlePrice, 7_300_000_000n); assert.equal(r.settlePublishTime, 1796133617);
+  assert.ok(r.resolver.equals(new PublicKey(Buffer.alloc(32, 3))));
+  d[0] = 0;
+  assert.equal(decodeRecord(PublicKey.default, d), null);
+});
+
+test("Pyth decoder reads the real devnet SOL/USD account", () => {
+  const b = Buffer.from("IvEjY51+9M1gMUcENA3t3zcf1CRyFI8kjp0abRpesqw6zYt/1dayQwHvDYtv2izrpB2hXUCV0do5Kg0vjtDGx7wPTPrIwoC1bbo1dbUBAAAA9woeAAAAAAD4////JwAPawAAAAAmAA9rAAAAAEbyrLQBAAAAlBMhAAAAAACKYn4fAAAAAAA=", "base64");
+  const p = decodePyth(b);
+  assert.equal(p.raw, 7_339_324_858n);
+  assert.equal(p.publishTime, 1_796_145_191);
+  assert.equal(p.verified, true);
+  assert.ok(inWindow(p.publishTime, 1_796_145_191) && !inWindow(p.publishTime, 1_796_145_192) && !inWindow(p.publishTime, 1_796_144_590));
+});
