@@ -60,7 +60,8 @@ const CONFIG = {
   create: env("CREATE", "1") === "1",
   gas: env("GAS", "1") === "1", // fund judges' burner wallets with fee SOL (requests arrive on ntfy.sh/GAS_TOPIC)
   gasLamports: Number(env("GAS_LAMPORTS", String(0.02 * LAMPORTS_PER_SOL))),
-  gasPerHour: Number(env("GAS_PER_HOUR", "40")),
+  gasPerHour: Number(env("GAS_PER_HOUR", "20")),
+  gasPerDay: Number(env("GAS_PER_DAY", "60")),
   stateDir: env("STATE_DIR", join(dirname(fileURLToPath(import.meta.url)), "state")),
 };
 const MIN_LEAD_SECS = 420; // never open a market with less than 7 minutes to run (pm-AMM minimum is 5)
@@ -179,7 +180,7 @@ async function collect(records: StrikeRecord[]) {
  * Gas station. The pm-AMM faucet gives burner wallets mUSDC but currently no SOL ("solSkipped":"reserve"), and a
  * wallet without SOL cannot pay fees. The web app posts the burner's address to a public ntfy.sh topic; this sends
  * it a little devnet SOL. Limits: once per wallet per 12 h, only wallets that already hold the faucet's mUSDC and
- * have < 0.003 SOL, at most GAS_PER_HOUR grants, and never below the SOL the keeper needs for markets.
+ * have < 0.003 SOL, at most GAS_PER_HOUR / GAS_PER_DAY grants, and never below the SOL the keeper needs for markets.
  */
 let lastGasPoll = 0;
 async function gasStation(now: number) {
@@ -190,7 +191,8 @@ async function gasStation(now: number) {
   const msgs = (await res.text()).split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.event === "message");
   if (!msgs.length) return;
   gasState.since = msgs[msgs.length - 1].id;
-  const recent = Object.values(gasState.given).filter((t) => now - t < 3600).length;
+  const lastHour = Object.values(gasState.given).filter((t) => now - t < 3600).length;
+  const lastDay = Object.values(gasState.given).filter((t) => now - t < 86_400).length;
   let granted = 0;
   for (const addr of new Set<string>(msgs.map((m) => String(m.message).trim()))) {
     let pk: PublicKey;
@@ -200,7 +202,7 @@ async function gasStation(now: number) {
     } catch {
       continue;
     }
-    if (now - (gasState.given[addr] ?? 0) < 12 * 3600 || recent + granted >= CONFIG.gasPerHour) continue;
+    if (now - (gasState.given[addr] ?? 0) < 12 * 3600 || lastHour + granted >= CONFIG.gasPerHour || lastDay + granted >= CONFIG.gasPerDay) continue;
     const [sol, mine, hasUsdc] = await Promise.all([
       conn.getBalance(pk),
       conn.getBalance(keeper.publicKey),
