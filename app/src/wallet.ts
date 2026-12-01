@@ -1,5 +1,6 @@
 // Wallet: a funded browser burner by default (no install, no popups), or Phantom / Solflare switched to devnet.
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Keypair } from "@solana/web3.js";
 import type { PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { AnchorProvider } from "@anchor-lang/core";
 import { PmAmmClient } from "@pm-amm/sdk";
@@ -47,7 +48,12 @@ export function useWallet() {
   useEffect(() => {
     if (kind !== "burner") return;
     let cancelled = false;
-    const kp = loadOrCreateBurner(KEY);
+    let kp: Keypair;
+    try {
+      kp = loadOrCreateBurner(KEY);
+    } catch {
+      kp = Keypair.generate(); // storage blocked (private mode, strict settings): this tab only
+    }
     setClient(createBurnerClient(conn, kp));
     (async () => {
       setStatus("funding");
@@ -121,9 +127,19 @@ export function useWallet() {
     gas: async () => {
       if (publicKey) await requestGas(publicKey);
     },
-    exportKey: () => exportBurner(KEY),
+    exportKey: () => {
+      try {
+        return exportBurner(KEY);
+      } catch {
+        return null;
+      }
+    },
     reset: () => {
-      resetBurner(KEY);
+      try {
+        resetBurner(KEY);
+      } catch {
+        /* storage blocked: the next load makes a new key anyway */
+      }
       setKind("burner");
       setNonce((n) => n + 1);
     },

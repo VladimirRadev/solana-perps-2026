@@ -30,7 +30,7 @@ loss without an options desk.
 1. **Ladder.** Every hour the keeper opens markets for the expiries one and two hours ahead: strikes at
    spot·e^(k·σ√τ) for k ∈ {−0.8, 0, +0.8}, rounded to $0.10, with σ the realised volatility of the Pyth feed.
 2. **Fair seed.** Each market is a pm-AMM binary market created with `initial_price_bps` = P(S_T > K) = N(d₂)
-   (zero-drift lognormal), then funded with 100 mUSDC of liquidity in the same transaction.
+   (zero-drift lognormal), then funded with 250 mUSDC of liquidity in the same transaction.
 3. **Trade.** Higher buys YES, Lower buys NO, through `swap` on the pm-AMM with exact quotes; sell any time.
 4. **Settle.** The Strike program is the pm-AMM `market.authority` of every Strike market (a program-derived
    address), so only it can resolve them, and it resolves only from the Pyth SOL/USD push account:
@@ -102,7 +102,7 @@ are derived from (expiry, strike), so a restart never opens a duplicate.
 `npm run keeper:forever` wraps it in a restart loop that logs to `keeper/state/keeper.log`; start it detached with
 `setsid nohup scripts/keeper-forever.sh >/dev/null 2>&1 &` (or in `tmux`, or as a systemd user unit). Settings are
 environment variables at the top of `keeper/keeper.ts`: `CADENCE_SECS` (3600), `HORIZON` (2 expiries ahead),
-`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (100), `GAS` (1), `GAS_PER_HOUR` (20), `GAS_PER_DAY` (60), `RPC_URL`.
+`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (250), `GAS` (1), `GAS_PER_HOUR` (20), `GAS_PER_DAY` (60), `RPC_URL`.
 If the keeper stops, nothing is stuck: anyone can settle from the app, and open markets simply run to expiry.
 
 **Gas station.** The pm-AMM faucet funds burner wallets with mUSDC, but its devnet SOL drip was empty on 1 Dec

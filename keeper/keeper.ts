@@ -53,7 +53,7 @@ const CONFIG = {
   horizon: Number(env("HORIZON", "2")), // keep markets open for the next N expiries (each market lives N hours)
   offsets: env("LADDER", "-0.8,0,0.8").split(",").map(Number), // strikes at spot * exp(k * sd)
   stepUsd: Number(env("STEP_USD", "0.1")),
-  liquidityUsdc: Number(env("LIQUIDITY_USDC", "100")),
+  liquidityUsdc: Number(env("LIQUIDITY_USDC", "250")),
   pmRentLamports: Number(env("PM_RENT_LAMPORTS", String(0.05 * LAMPORTS_PER_SOL))), // rent the PDA pays per market
   minSolForCreate: Number(env("MIN_SOL", "0.1")),
   tickMs: Number(env("TICK_MS", "5000")),
@@ -144,6 +144,7 @@ async function createDue(records: StrikeRecord[], spot: number, now: number) {
         const sig = await send(ixs, 1_400_000);
         log(`created ${strikeLabel(strike)} @ ${timeLabel(endTs)} seed=${(bps / 100).toFixed(2)}% sigma=${(sigma * 100).toFixed(0)}% spot=$${spot.toFixed(3)} market=${market.toBase58()} sig=${sig}`);
         event({ kind: "create", market: market.toBase58(), marketId: marketId.toString(), strike: strike.toString(), endTs, seedBps: bps, sigma, spot, sig });
+        lastRecordsAt = 0; // re-read records next tick, so this expiry is not attempted again
       } catch (e) {
         log(`create failed ${strikeLabel(strike)} @ ${timeLabel(endTs)}:`, (e as Error).message.split("\n")[0]);
       }

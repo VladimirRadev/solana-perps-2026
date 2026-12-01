@@ -144,7 +144,7 @@ export function App() {
 
 function Header({ board, now, wallet, toast }: { board: Board | null; now: number; wallet: WalletApi; toast: (t: Omit<Toast, "id">) => void }) {
   const [open, setOpen] = useState(false);
-  const age = board ? now - board.pyth.publishTime : 0;
+  const age = board ? Math.max(0, now - board.pyth.publishTime) : 0;
   return (
     <header>
       <div className="brand">
@@ -174,6 +174,11 @@ function Header({ board, now, wallet, toast }: { board: Board | null; now: numbe
             <p className="muted">
               {wallet.kind === "burner" ? "Browser wallet (devnet burner). The key lives in this browser only." : `${wallet.kind} (switch it to devnet)`}
             </p>
+            {wallet.publicKey && (
+              <a className="addr-full" href={solscan("account", wallet.publicKey.toBase58())} target="_blank" rel="noreferrer">
+                <code>{wallet.publicKey.toBase58()}</code>
+              </a>
+            )}
             {wallet.balances && (
               <p>
                 {wallet.balances.usdc.toFixed(2)} mUSDC · {wallet.balances.sol.toFixed(4)} SOL
