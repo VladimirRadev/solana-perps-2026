@@ -93,12 +93,22 @@ npm run keeper                   # the keeper (see below)
 
 ### The keeper
 
-`npm run keeper` is one process: every 5 s it reads the Pyth account, resolves due markets, opens missing ladders,
-collects liquidity after settlement, and serves the gas station. Its state (volatility samples, done list) is in
-`keeper/state/`; it is restart-safe (market ids are deterministic, so a restart never opens a duplicate).
-Keep it running with any supervisor, e.g. `while true; do npm run keeper; sleep 5; done` in a `tmux` session, or a
-systemd user unit. Settings are environment variables at the top of `keeper/keeper.ts` (`CADENCE_SECS`, `HORIZON`,
-`LADDER`, `LIQUIDITY_USDC`, `GAS`, …). If it stops, nothing is stuck: anyone can settle from the app.
+`npm run keeper` is one process. Every 5 s it reads the Pyth account and then, in order: settles every expired
+market as soon as a price in the window is on chain, opens the strike ladder for any upcoming expiry that has none,
+collects its liquidity from settled markets, answers gas requests, and once an hour tops up its mUSDC from the pm-AMM
+faucet. Its state (volatility samples, done lists, event log) is in `keeper/state/`. It is restart-safe: market ids
+are derived from (expiry, strike), so a restart never opens a duplicate.
+
+`npm run keeper:forever` wraps it in a restart loop that logs to `keeper/state/keeper.log`; start it detached with
+`setsid nohup scripts/keeper-forever.sh >/dev/null 2>&1 &` (or in `tmux`, or as a systemd user unit). Settings are
+environment variables at the top of `keeper/keeper.ts`: `CADENCE_SECS` (3600), `HORIZON` (2 expiries ahead),
+`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (100), `GAS` (1), `GAS_PER_HOUR` (20), `GAS_PER_DAY` (60), `RPC_URL`.
+If the keeper stops, nothing is stuck: anyone can settle from the app, and open markets simply run to expiry.
+
+**Gas station.** The pm-AMM faucet funds burner wallets with mUSDC, but its devnet SOL drip was empty on 1 Dec
+(`"solSkipped":"reserve"`), and a wallet without SOL cannot pay fees. The app then posts the burner's address to the
+public ntfy.sh topic in `shared/strike.ts`; the keeper sends that wallet 0.02 devnet SOL, at most once per wallet per
+12 h, only if it holds faucet mUSDC and has under 0.003 SOL, within the hourly and daily caps.
 
 Building and deploying the program needs the Agave CLI (`cargo build-sbf`, `solana program deploy`).
 
