@@ -58,3 +58,15 @@ export function hedgePlan(p: { side: "long" | "short"; sizeSol: number; entry: n
   const tokens = lossAtStrike / (1 - p.tokenPrice);
   return { buy: p.side === "long" ? "NO" : "YES", tokens, cost: tokens * p.tokenPrice, lossAtStrike, payoutIfHit: tokens };
 }
+
+/**
+ * Budget pacing for the keeper: spread the spare devnet SOL evenly over the expiries left until the end date.
+ * per = spare / (cost per market * expiries left). per >= full: the full ladder; per >= 1: the at-the-money strike
+ * only; per < 1: one strike on every `stride`-th expiry only.
+ */
+export function pace(spareSol: number, costSol: number, expiriesLeft: number, full: number): { strikes: number; stride: number } {
+  const per = Math.max(0, spareSol) / (costSol * Math.max(1, expiriesLeft));
+  if (per >= full) return { strikes: full, stride: 1 };
+  if (per >= 1) return { strikes: 1, stride: 1 };
+  return { strikes: 1, stride: per > 0 ? Math.ceil(1 / per) : Infinity };
+}

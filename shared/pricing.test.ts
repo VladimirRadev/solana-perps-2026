@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normCdf, fairYesProb, seedBps, realizedVol, ladderStrikes, hedgePlan, SECONDS_PER_YEAR } from "./pricing.ts";
+import { normCdf, fairYesProb, seedBps, realizedVol, ladderStrikes, hedgePlan, pace, SECONDS_PER_YEAR } from "./pricing.ts";
 
 const near = (a: number, b: number, eps: number) => assert.ok(Math.abs(a - b) <= eps, `${a} vs ${b}`);
 
@@ -48,4 +48,14 @@ test("hedge plan offsets the perp loss at the strike", () => {
   near(h.cost, 7.5, 1e-9);
   assert.equal(hedgePlan({ side: "short", sizeSol: 1, entry: 75, strike: 72, tokenPrice: 0.5 }), null);
   assert.equal(hedgePlan({ side: "short", sizeSol: 2, entry: 70, strike: 72, tokenPrice: 0.5 })!.buy, "YES");
+});
+
+test("pacing spends the spare SOL evenly until the end date", () => {
+  // 336 hourly expiries left, 0.045 SOL per market
+  assert.deepEqual(pace(50, 0.045, 336, 3), { strikes: 3, stride: 1 }); // 45.4 SOL needed for the full ladder
+  assert.deepEqual(pace(20, 0.045, 336, 3), { strikes: 1, stride: 1 }); // 15.1 SOL needed for one strike an hour
+  assert.deepEqual(pace(7.5, 0.045, 336, 3), { strikes: 1, stride: 3 }); // one strike every 3rd hour: 112 markets, 5.0 SOL
+  assert.deepEqual(pace(0.3, 0.045, 10, 3), { strikes: 1, stride: 2 });
+  assert.equal(pace(0, 0.045, 10, 3).stride, Infinity); // nothing to spend
+  assert.deepEqual(pace(1, 0.045, -5, 3), { strikes: 3, stride: 1 }); // past the end date: at least one expiry
 });

@@ -89,7 +89,7 @@ Phantom or Solflare work too (wallet menu, switch the wallet to devnet).
 
 ```bash
 npm install
-npm test                         # 11 TypeScript tests (pricing, encoding, decoders)
+npm test                         # 12 TypeScript tests (pricing, encoding, decoders)
 (cd program && cargo test)       # 8 Rust tests (Pyth parsing, settlement rule, names, record layout)
 node scripts/e2e-local.ts        # full cycle on a local validator with the real pm-AMM cloned from devnet
 npm run dev                      # web app on http://localhost:5173 (devnet; ?rpc=<url> to override)
@@ -107,9 +107,13 @@ are derived from (expiry, strike), so a restart never opens a duplicate.
 `npm run keeper:forever` wraps it in a restart loop that logs to `keeper/state/keeper.log`; start it detached with
 `setsid nohup scripts/keeper-forever.sh >/dev/null 2>&1 &` (or in `tmux`, or as a systemd user unit). Settings are
 environment variables at the top of `keeper/keeper.ts`: `CADENCE_SECS` (3600), `HORIZON` (2 expiries ahead),
-`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (250), `THIN_BELOW_SOL` (2: below this the keeper opens only the
-at-the-money strike, about 1 devnet SOL per day instead of 3.2), `GAS` (1), `GAS_PER_HOUR` (20), `GAS_PER_DAY` (60),
-`RPC_URL`.
+`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (250), `GAS` (1), `GAS_PER_HOUR` (20), `GAS_PER_DAY` (60), `RPC_URL`,
+and the budget settings `COST_SOL` (SOL per market) and `UNTIL` (end of judging).
+
+**Budget pacing.** Devnet SOL is scarce, so before each expiry the keeper divides its spare SOL by the cost of one
+market times the hourly expiries left until `UNTIL`. With enough for three markets per expiry it opens the full
+ladder; with enough for one, only the at-the-money strike; with less, one strike on every 2nd, 3rd, … hour (and
+opens it early enough that a market is always open). Extra SOL sent to the keeper widens the ladder again by itself.
 If the keeper stops, nothing is stuck: anyone can settle from the app, and open markets simply run to expiry.
 
 **Gas station.** The pm-AMM faucet funds burner wallets with mUSDC, but its devnet SOL drip was empty on 1 Dec

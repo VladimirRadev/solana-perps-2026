@@ -20,7 +20,7 @@ import {
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import type { TransactionInstruction } from "@solana/web3.js";
-import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { createAssociatedTokenAccountIdempotentInstruction, createBurnInstruction, createCloseAccountInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
   GAS_TOPIC,
   PM_AMM_ID,
@@ -33,13 +33,15 @@ import {
   fetchRecords,
   inWindow,
   marketIdFor,
+  noMintPda,
   resolveIx,
   strikeLabel,
   strikeUnits,
   timeLabel,
+  yesMintPda,
 } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
-import { fairYesProb, ladderStrikes, realizedVol, seedBps } from "../shared/pricing.ts";
+import { fairYesProb, ladderStrikes, pace, realizedVol, seedBps } from "../shared/pricing.ts";
 import type { Sample } from "../shared/pricing.ts";
 
 const require = createRequire(import.meta.url);
@@ -57,7 +59,9 @@ const CONFIG = {
   liquidityUsdc: Number(env("LIQUIDITY_USDC", "250")),
   pmRentLamports: Number(env("PM_RENT_LAMPORTS", String(0.05 * LAMPORTS_PER_SOL))), // rent the PDA pays per market
   minSolForCreate: Number(env("MIN_SOL", "0.1")),
-  thinBelowSol: Number(env("THIN_BELOW_SOL", "2")),
+  // budget pacing: spread the SOL above MIN_SOL over the expiries left until UNTIL (end of judging, 15 Dec 23:00 Sofia)
+  costSol: Number(env("COST_SOL", "0.045")), // measured SOL per market, all costs included
+  untilTs: Date.parse(env("UNTIL", "2026-12-15T21:00:00Z")) / 1000,
   tickMs: Number(env("TICK_MS", "5000")),
   create: env("CREATE", "1") === "1",
   gas: env("GAS", "1") === "1", // fund judges' burner wallets with fee SOL (requests arrive on ntfy.sh/GAS_TOPIC)
@@ -123,15 +127,19 @@ async function resolveDue(records: StrikeRecord[], publishTime: number, now: num
 }
 
 /** Open the strike ladder for each upcoming expiry that has no markets yet. */
+let lastPlan = "";
 async function createDue(records: StrikeRecord[], spot: number, now: number) {
   const sigma = realizedVol(samples);
+  const spare = (await conn.getBalance(keeper.publicKey)) / LAMPORTS_PER_SOL - CONFIG.minSolForCreate;
+  const plan = pace(spare, CONFIG.costSol, Math.ceil((CONFIG.untilTs - now) / CONFIG.cadenceSecs), CONFIG.offsets.length);
+  const planText = `${plan.strikes} strike(s) on every ${plan.stride === 1 ? "" : plan.stride + "th "}expiry`;
+  if (planText !== lastPlan) log(`budget: ${spare.toFixed(3)} spare SOL -> ${(lastPlan = planText)}`);
+  const horizon = Math.max(CONFIG.horizon, Math.min(plan.stride, 24)); // keep one market open between paced expiries
   const first = Math.ceil((now + MIN_LEAD_SECS) / CONFIG.cadenceSecs) * CONFIG.cadenceSecs;
-  for (let endTs = first; endTs <= now + CONFIG.horizon * CONFIG.cadenceSecs; endTs += CONFIG.cadenceSecs) {
-    if (records.some((r) => r.endTs === endTs)) continue;
+  for (let endTs = first; endTs <= now + horizon * CONFIG.cadenceSecs; endTs += CONFIG.cadenceSecs) {
+    if (records.some((r) => r.endTs === endTs) || Math.round(endTs / CONFIG.cadenceSecs) % plan.stride !== 0) continue;
     const tau = endTs - now;
-    // low on devnet SOL: open only the at-the-money strike (~1 SOL/day instead of ~3.2)
-    const thin = (await conn.getBalance(keeper.publicKey)) / LAMPORTS_PER_SOL < CONFIG.thinBelowSol;
-    for (const k of ladderStrikes(spot, sigma, tau, thin ? [0] : CONFIG.offsets, CONFIG.stepUsd)) {
+    for (const k of ladderStrikes(spot, sigma, tau, plan.strikes === CONFIG.offsets.length ? CONFIG.offsets : [0], CONFIG.stepUsd)) {
       const sol = (await conn.getBalance(keeper.publicKey)) / LAMPORTS_PER_SOL;
       if (sol < CONFIG.minSolForCreate) {
         log(`not creating: keeper has ${sol.toFixed(3)} SOL (< ${CONFIG.minSolForCreate}); fund ${keeper.publicKey.toBase58()}`);
@@ -175,6 +183,7 @@ async function collect(records: StrikeRecord[]) {
       log(`collected LP from ${key} sig=${sig}`);
       event({ kind: "collect", step: "claim_winnings", market: key, sig });
       collected.add(key);
+      await closeOutcomeAccounts(r).catch((e) => log(`close token accounts ${key} failed:`, (e as Error).message.split("\n")[0]));
     } catch (e) {
       const n = (collectTries.get(key) ?? 0) + 1;
       collectTries.set(key, n);
@@ -183,6 +192,20 @@ async function collect(records: StrikeRecord[]) {
     }
     writeFileSync(doneFile, JSON.stringify([...collected]));
   }
+}
+
+/** The claims above opened the keeper's YES and NO token accounts. Burn the losing side (worthless after settlement)
+ * and close both, which returns their rent (2 x 0.002 SOL per market). A winning balance left over is kept. */
+async function closeOutcomeAccounts(r: StrikeRecord) {
+  const ixs: TransactionInstruction[] = [];
+  for (const [mint, losing] of [[yesMintPda(r.market), r.outcome === 2], [noMintPda(r.market), r.outcome === 1]] as const) {
+    const ata = getAssociatedTokenAddressSync(mint, keeper.publicKey);
+    const bal = await conn.getTokenAccountBalance(ata).then((b) => BigInt(b.value.amount), () => null);
+    if (bal === null || (bal > 0n && !losing)) continue;
+    if (bal > 0n) ixs.push(createBurnInstruction(ata, mint, keeper.publicKey, bal));
+    ixs.push(createCloseAccountInstruction(ata, keeper.publicKey, keeper.publicKey));
+  }
+  if (ixs.length) event({ kind: "close", market: r.market.toBase58(), sig: await send(ixs, 60_000) });
 }
 
 /**
