@@ -433,11 +433,12 @@ function HedgeView({ board, now, busy, onBuy }: { board: Board; now: number; bus
   const open = board.rows.filter((r) => r.rec.status === 0 && r.rec.endTs > now + 60 && r.st && !r.st.resolved);
   // protect against the move through the nearest strike on the losing side of the entry
   const candidates = open.filter((r) => (side === "long" ? usd(r.rec.strike) < entry : usd(r.rec.strike) > entry));
+  // default: the nearest expiry, and the strike closest to the entry on the losing side
+  const sorted = [...candidates].sort((a, b) => a.rec.endTs - b.rec.endTs || (side === "long" ? Number(b.rec.strike - a.rec.strike) : Number(a.rec.strike - b.rec.strike)));
   const [pick, setPick] = useState<string>("");
-  const row = candidates.find((r) => r.rec.market.toBase58() === pick) ?? candidates[side === "long" ? candidates.length - 1 : 0];
+  const row = sorted.find((r) => r.rec.market.toBase58() === pick) ?? sorted[0];
   const tokenPrice = row ? (side === "long" ? 1 - row.st!.price : row.st!.price) : 0;
   const plan = row ? hedgePlan({ side, sizeSol: size, entry, strike: usd(row.rec.strike), tokenPrice }) : null;
-  const sorted = [...candidates].sort((a, b) => a.rec.endTs - b.rec.endTs || Number(a.rec.strike - b.rec.strike));
   return (
     <section className="hedge">
       <h2>Hedge my perp</h2>
