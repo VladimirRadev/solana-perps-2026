@@ -41,6 +41,10 @@ loss without an options desk.
    record account.
 5. **Claim.** Winners claim 1 mUSDC per share; the keeper withdraws its liquidity-provider residuals.
 
+Creating a market is permissionless too: any wallet can call the Strike program's `CreateMarket` with an expiry
+(whole minute, 5 minutes to 30 days ahead), a strike (whole cents) and a seed (1–99%). The program builds the market
+name on chain from the strike and expiry, so a market can never be labelled differently from how it settles.
+
 ```
  keeper (Node) ── create ladder ──▶ Strike program ──CPI(PDA signs)──▶ pm-AMM initialize_market
                └─ deposit liquidity ───────────────────────────────▶ pm-AMM deposit_liquidity
