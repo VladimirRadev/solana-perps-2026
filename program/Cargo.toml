@@ -1,0 +1,24 @@
+[package]
+name = "strike"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Permissionless Pyth resolver for pm-AMM SOL price markets"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+no-entrypoint = []
+
+[dependencies]
+solana-program = "3"
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(feature, values("custom-heap", "custom-panic"))'] }
