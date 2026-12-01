@@ -289,6 +289,6 @@ async function tick() {
   }
 }
 
-await setup();
+await setup().catch((e) => log("setup failed (fund the keeper with devnet SOL), continuing:", (e as Error).message.split("\n")[0]));
 await tick();
 setInterval(tick, CONFIG.tickMs);
