@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { SwapDirection } from "@pm-amm/sdk";
+import type { PublicKey } from "@solana/web3.js";
 import { inWindow, strikeLabel, timeLabel, usd, STRIKE_PROGRAM_ID, PM_AMM_ID, SOL_USD_PUSH, USDC_MINT, authorityPda, WINDOW_SECS } from "../../shared/strike.ts";
 import { hedgePlan } from "../../shared/pricing.ts";
 import { FEE_ATA, conn, errText, loadBoard, loadPositions, quote, settle, short, solscan, swap } from "./chain";
@@ -405,6 +406,7 @@ function SettledView({ board, now, busy, onSettle }: { board: Board; now: number
                 published +{rec.settlePublishTime - rec.endTs}s · settled by {short(rec.resolver.toBase58())}
               </span>
               <span>
+                <button className="link" onClick={() => openSettleTx(rec.address)}>settle tx</button> ·{" "}
                 <a href={solscan("account", rec.address.toBase58())} target="_blank" rel="noreferrer">record</a> ·{" "}
                 <a href={solscan("account", rec.market.toBase58())} target="_blank" rel="noreferrer">market</a>
               </span>
@@ -414,6 +416,13 @@ function SettledView({ board, now, busy, onSettle }: { board: Board; now: number
       </section>
     </>
   );
+}
+
+/** The record is written only at creation and at settlement, so its newest signature is the settlement tx. */
+async function openSettleTx(record: PublicKey) {
+  const w = window.open("", "_blank");
+  const [last] = await conn.getSignaturesForAddress(record, { limit: 1 });
+  if (w && last) w.location.href = solscan("tx", last.signature);
 }
 
 function HedgeView({ board, now, busy, onBuy }: { board: Board; now: number; busy: string | null; onBuy: (row: Row, dir: SwapDirection, usdc: number) => void }) {
