@@ -102,7 +102,9 @@ are derived from (expiry, strike), so a restart never opens a duplicate.
 `npm run keeper:forever` wraps it in a restart loop that logs to `keeper/state/keeper.log`; start it detached with
 `setsid nohup scripts/keeper-forever.sh >/dev/null 2>&1 &` (or in `tmux`, or as a systemd user unit). Settings are
 environment variables at the top of `keeper/keeper.ts`: `CADENCE_SECS` (3600), `HORIZON` (2 expiries ahead),
-`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (250), `GAS` (1), `GAS_PER_HOUR` (20), `GAS_PER_DAY` (60), `RPC_URL`.
+`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (250), `THIN_BELOW_SOL` (2: below this the keeper opens only the
+at-the-money strike, about 1 devnet SOL per day instead of 3.2), `GAS` (1), `GAS_PER_HOUR` (20), `GAS_PER_DAY` (60),
+`RPC_URL`.
 If the keeper stops, nothing is stuck: anyone can settle from the app, and open markets simply run to expiry.
 
 **Gas station.** The pm-AMM faucet funds burner wallets with mUSDC, but its devnet SOL drip was empty on 1 Dec

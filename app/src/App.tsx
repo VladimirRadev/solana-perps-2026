@@ -109,7 +109,7 @@ export function App() {
             onSettle={(row) => run(`settle-${row.rec.market}`, `Settled ${strikeLabel(row.rec.strike)} at ${timeLabel(row.rec.endTs)} from Pyth`, () => settle(wallet.client!, row.rec.market))} />
         ) : tab === "Portfolio" ? (
           <PortfolioView board={board} positions={positions} now={now} busy={busy} wallet={wallet}
-            onSell={(p) => run(`sell-${p.tokenAccount}`, `Sold ${p.amount.toFixed(2)} ${p.side.toUpperCase()}`, () => swap(wallet.client!, p.rec.market, p.side === "yes" ? "yesToUsdc" : "noToUsdc", Math.floor(p.amount * 1e6)))}
+            onSell={(p) => run(`sell-${p.tokenAccount}`, `Sold ${p.amount.toFixed(2)} ${p.side === "yes" ? "HIGHER" : "LOWER"}`, () => swap(wallet.client!, p.rec.market, p.side === "yes" ? "yesToUsdc" : "noToUsdc", Math.floor(p.amount * 1e6)))}
             onClaim={(p) => run(`claim-${p.tokenAccount}`, `Claimed ${p.amount.toFixed(2)} mUSDC`, () => wallet.client!.send.claimWinnings(p.rec.market))}
             onSettle={(row) => run(`settle-${row.rec.market}`, `Settled from Pyth`, () => settle(wallet.client!, row.rec.market))} />
         ) : tab === "Settled" ? (

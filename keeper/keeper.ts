@@ -56,6 +56,7 @@ const CONFIG = {
   liquidityUsdc: Number(env("LIQUIDITY_USDC", "250")),
   pmRentLamports: Number(env("PM_RENT_LAMPORTS", String(0.05 * LAMPORTS_PER_SOL))), // rent the PDA pays per market
   minSolForCreate: Number(env("MIN_SOL", "0.1")),
+  thinBelowSol: Number(env("THIN_BELOW_SOL", "2")),
   tickMs: Number(env("TICK_MS", "5000")),
   create: env("CREATE", "1") === "1",
   gas: env("GAS", "1") === "1", // fund judges' burner wallets with fee SOL (requests arrive on ntfy.sh/GAS_TOPIC)
@@ -123,7 +124,9 @@ async function createDue(records: StrikeRecord[], spot: number, now: number) {
   for (let endTs = first; endTs <= now + CONFIG.horizon * CONFIG.cadenceSecs; endTs += CONFIG.cadenceSecs) {
     if (records.some((r) => r.endTs === endTs)) continue;
     const tau = endTs - now;
-    for (const k of ladderStrikes(spot, sigma, tau, CONFIG.offsets, CONFIG.stepUsd)) {
+    // low on devnet SOL: open only the at-the-money strike (~1 SOL/day instead of ~3.2)
+    const thin = (await conn.getBalance(keeper.publicKey)) / LAMPORTS_PER_SOL < CONFIG.thinBelowSol;
+    for (const k of ladderStrikes(spot, sigma, tau, thin ? [0] : CONFIG.offsets, CONFIG.stepUsd)) {
       const sol = (await conn.getBalance(keeper.publicKey)) / LAMPORTS_PER_SOL;
       if (sol < CONFIG.minSolForCreate) {
         log(`not creating: keeper has ${sol.toFixed(3)} SOL (< ${CONFIG.minSolForCreate}); fund ${keeper.publicKey.toBase58()}`);
