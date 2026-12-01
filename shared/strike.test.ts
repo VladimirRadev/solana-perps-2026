@@ -52,5 +52,6 @@ test("Pyth decoder reads the real devnet SOL/USD account", () => {
   assert.equal(p.raw, 7_339_324_858n);
   assert.equal(p.publishTime, 1_796_145_191);
   assert.equal(p.verified, true);
-  assert.ok(inWindow(p.publishTime, 1_796_145_191) && !inWindow(p.publishTime, 1_796_145_192) && !inWindow(p.publishTime, 1_796_144_590));
+  assert.ok(inWindow(p.publishTime, 1_796_145_191) && !inWindow(p.publishTime, 1_796_145_192));
+  assert.ok(inWindow(p.publishTime, 1_796_145_131) && !inWindow(p.publishTime, 1_796_145_130)); // 60 s window
 });

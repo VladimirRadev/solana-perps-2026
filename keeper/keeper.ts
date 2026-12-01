@@ -31,7 +31,6 @@ import {
   createMarketIx,
   decodePyth,
   fetchRecords,
-  inWindow,
   marketIdFor,
   noMintPda,
   resolveIx,
@@ -42,6 +41,7 @@ import {
 } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
 import { fairYesProb, ladderStrikes, pace, realizedVol, seedBps } from "../shared/pricing.ts";
+import { dueToResolve, fastPoll } from "./logic.ts";
 import type { Sample } from "../shared/pricing.ts";
 
 const require = createRequire(import.meta.url);
@@ -105,24 +105,45 @@ function recordSample(publishTime: number, price: number) {
 
 const warned = new Set<string>();
 
-/** Resolve every open market whose expiry has passed, using the Pyth price now on chain if it is in the window. */
-async function resolveDue(records: StrikeRecord[], publishTime: number, now: number) {
-  const due = records.filter((r) => r.status === 0 && r.endTs <= now && inWindow(publishTime, r.endTs));
-  for (let i = 0; i < due.length; i += 3) {
-    const batch = due.slice(i, i + 3);
-    try {
-      const sig = await send(batch.map((r) => resolveIx(keeper.publicKey, r.market)), 200_000 * batch.length);
-      for (const r of batch) {
-        log(`resolved ${strikeLabel(r.strike)} @ ${timeLabel(r.endTs)} market=${r.market.toBase58()} sig=${sig}`);
-        event({ kind: "resolve", market: r.market.toBase58(), strike: r.strike.toString(), endTs: r.endTs, sig });
+/**
+ * Settle our expired markets on the first Pyth price published at or after expiry. Runs every 2 s, single flight, and
+ * reads the price account only from 5 s before one of our expiries until its 60 s window closes. A failed send
+ * (expired blockhash, chain clock a second behind) is simply retried on the next poll.
+ */
+let resolving = false;
+async function resolveLoop() {
+  const now = Math.floor(Date.now() / 1000);
+  if (resolving || !fastPoll(records, keeper.publicKey, now)) return;
+  resolving = true;
+  try {
+    const acc = await conn.getAccountInfo(SOL_USD_PUSH);
+    if (!acc) throw new Error("Pyth SOL/USD push account missing");
+    const due = dueToResolve(records, keeper.publicKey, now, decodePyth(Buffer.from(acc.data)).publishTime);
+    for (let i = 0; i < due.length; i += 3) {
+      const batch = due.slice(i, i + 3);
+      try {
+        const sig = await send(batch.map((r) => resolveIx(keeper.publicKey, r.market)), 200_000 * batch.length);
+        for (const r of batch) {
+          r.status = 1; // until the next records refresh
+          log(`resolved ${strikeLabel(r.strike)} @ ${timeLabel(r.endTs)} market=${r.market.toBase58()} sig=${sig}`);
+          event({ kind: "resolve", market: r.market.toBase58(), strike: r.strike.toString(), endTs: r.endTs, sig });
+        }
+      } catch (e) {
+        log(`resolve failed (${batch.length} markets, retry in 2 s):`, (e as Error).message.split("\n")[0]);
       }
-    } catch (e) {
-      log(`resolve failed (${batch.length} markets, will retry):`, (e as Error).message.split("\n")[0]);
+      lastRecordsAt = 0;
     }
+  } catch (e) {
+    log("resolve loop error:", (e as Error).message.split("\n")[0]);
+  } finally {
+    resolving = false;
   }
-  for (const r of records.filter((r) => r.status === 0 && now > r.endTs + WINDOW_SECS && !warned.has(r.market.toBase58()))) {
+}
+
+function warnMissed(now: number) {
+  for (const r of records.filter((r) => r.status === 0 && r.creator.equals(keeper.publicKey) && now > r.endTs + WINDOW_SECS && !warned.has(r.market.toBase58()))) {
     warned.add(r.market.toBase58());
-    log(`WARNING market ${r.market.toBase58()} missed the ${WINDOW_SECS} s oracle window; creator fallback opens 24 h after expiry`);
+    log(`WARNING market ${r.market.toBase58()} missed the ${WINDOW_SECS} s oracle window`);
   }
 }
 
@@ -300,7 +321,7 @@ async function tick() {
       records = await fetchRecords(conn);
       lastRecordsAt = now;
     }
-    await resolveDue(records, p.publishTime, now);
+    warnMissed(now);
     if (CONFIG.create && now - p.publishTime < 120) await createDue(records, p.price, now); // only on a fresh price
     await collect(records);
     await gasStation(now).catch((e) => log("gas station error:", (e as Error).message));
@@ -315,3 +336,4 @@ async function tick() {
 await setup().catch((e) => log("setup failed (fund the keeper with devnet SOL), continuing:", (e as Error).message.split("\n")[0]));
 await tick();
 setInterval(tick, CONFIG.tickMs);
+setInterval(resolveLoop, 2000);

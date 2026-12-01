@@ -322,7 +322,7 @@ function SettleStrip({ rows, board, now, busy, onSettle }: { rows: Row[]; board:
                 {busy === `settle-${row.rec.market}` ? "Settling…" : `Settle now with Pyth $${board.pyth.price.toFixed(3)}`}
               </button>
             ) : late ? (
-              <span className="muted">missed the {WINDOW_SECS / 60}-minute oracle window; creator fallback after 24 h</span>
+              <span className="muted">missed the {WINDOW_SECS} s oracle window; creator fallback after 24 h</span>
             ) : (
               <span className="muted">waiting for the first Pyth update after expiry (~30 s)</span>
             )}
@@ -397,7 +397,7 @@ function SettledView({ board, now, busy, onSettle }: { board: Board; now: number
       <section>
         <h2>Settled markets</h2>
         <p className="muted">
-          Every row was resolved by the Strike program from the Pyth SOL/USD account <a href={solscan("account", SOL_USD_PUSH.toBase58())} target="_blank" rel="noreferrer">{short(SOL_USD_PUSH.toBase58())}</a>: the first price published in the {WINDOW_SECS / 60} minutes after expiry, written into the market's on-chain record.
+          Settled by the Strike program from the Pyth SOL/USD push account <a href={solscan("account", SOL_USD_PUSH.toBase58())} target="_blank" rel="noreferrer">{short(SOL_USD_PUSH.toBase58())}</a>. The program accepts only a price published within {WINDOW_SECS} s after expiry (about two updates of the devnet feed); the keeper settles on the first one, within seconds. Price, confidence, publish time and settler are written into the market's on-chain record.
         </p>
         {done.length === 0 && <p className="muted">Nothing settled yet.</p>}
         <div className="table">
@@ -549,7 +549,7 @@ function About() {
         <li><b>Every hour</b> a keeper opens a ladder of markets "Will SOL be above $K at hh:00 UTC?" for the next two hours, around the live Pyth price.</li>
         <li><b>Each market is a PREDICT pm-AMM pool</b>, opened at the model fair probability P(S<sub>T</sub> &gt; K) = N(d<sub>2</sub>) from realised volatility, and funded with liquidity.</li>
         <li><b>You trade in one tap.</b> Higher buys YES, Lower buys NO; a share pays 1 mUSDC if right. Sell any time before expiry.</li>
-        <li><b>Settlement is permissionless.</b> The pm-AMM lets only a market's authority resolve it. For Strike markets that authority is a program address of the Strike program, which resolves only when given the Pyth SOL/USD push account with a fully verified price published between expiry and expiry + 10 minutes: YES if the price is above the strike. Anyone can send that transaction (the keeper does it within seconds; the Settle button does the same). Price, confidence, publish time and the settler are written into the market's record.</li>
+        <li><b>Settlement is permissionless.</b> The pm-AMM lets only a market's authority resolve it. For Strike markets that authority is a program address of the Strike program, which resolves only when given the Pyth SOL/USD push account with a fully verified price published within 60 s after expiry (about two updates of the devnet feed): YES if the price is above the strike. Anyone can send that transaction (the keeper does it within seconds; the Settle button does the same). Price, confidence, publish time and the settler are written into the market's record.</li>
         <li><b>Claim</b> 1 mUSDC per winning share.</li>
       </ol>
       <h3>Why the pm-AMM</h3>
@@ -562,7 +562,7 @@ function About() {
       <h3>Trust model</h3>
       <ul>
         <li>No admin key can choose an outcome. The creator can settle by hand only if nobody brought a valid Pyth price within the window, and only 24 hours after expiry; such rows are marked "creator fallback".</li>
-        <li>The Pyth devnet push feed updates about every 30 s, so a settler can choose between the few prices published in the window; the keeper settles on the first one.</li>
+        <li>The Pyth devnet push feed updates about every 32 s, so the 60 s window holds about two prices and a settler could pick either; the keeper polls every 2 s and settles on the first one.</li>
         <li>Devnet only: test SOL and mock USDC. The pm-AMM program itself is not audited (its authors say so).</li>
       </ul>
       <h3>Addresses (devnet)</h3>

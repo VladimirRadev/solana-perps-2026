@@ -35,8 +35,9 @@ loss without an options desk.
 4. **Settle.** The Strike program is the pm-AMM `market.authority` of every Strike market (a program-derived
    address), so only it can resolve them, and it resolves only from the Pyth SOL/USD push account:
    the account address, owner (Pyth receiver), full Wormhole verification, feed id, exponent, a publish time in
-   `[expiry, expiry + 600 s]` and a confidence below 1% are all checked on chain. YES if price > strike, else NO.
-   Anyone can send the transaction; the keeper does it seconds after the first post-expiry price, and the web app
+   `[expiry, expiry + 60 s]` and a confidence below 1% are all checked on chain. YES if price > strike, else NO.
+   Anyone can send the transaction; the keeper polls the price account every 2 s from just before expiry and sends
+   it as soon as the first post-expiry price is on chain, and the web app
    has a "Settle now" button. Price, confidence, publish time, slot and the settler are written into the market's
    record account.
 5. **Claim.** Winners claim 1 mUSDC per share; the keeper withdraws its liquidity-provider residuals.
@@ -78,8 +79,8 @@ Pyth push feed is an on-chain account, so settlement is a pure on-chain check wi
    little devnet SOL for fees (pm-AMM faucet, or the Strike gas station when the faucet is out of SOL).
 2. On **Trade**, pick a size and tap **Higher** or **Lower** on any strike.
 3. **Portfolio** shows your shares, their value and the payout if right; sell any time before expiry.
-4. After the hour, the market settles from Pyth within about 40 seconds: the next Pyth update after expiry (about
-   every 32 s on devnet) plus one keeper tick. **Settled** shows the price, publish time and who settled it. Claim on
+4. After the hour, the market settles from Pyth within about 35 seconds: the first Pyth update after expiry (about
+   every 32 s on devnet) plus the keeper's 2 s poll. **Settled** shows the price, publish time and who settled it. Claim on
    **Portfolio**.
 5. **Hedge** sizes a hedge for a perp position; **Stats** shows the numbers, read from chain.
 
@@ -152,9 +153,10 @@ Transaction evidence for create → trade → resolve → claim: [`docs/evidence
 ## Limits, stated plainly
 
 - Devnet only; the pm-AMM program is not audited (its authors say so) and neither is Strike.
-- The Pyth devnet push feed updates about every 32 s (measured), so a settler can pick among the few prices
-  published in the 600 s window; the keeper settles on the first. Pyth's off-chain Hermes API needs a key today, so
-  posting a historical price for an exact second is not used.
+- The program accepts any Pyth push price published within 60 s after expiry. The devnet feed updates about every
+  32 s (measured), so that window holds about two prices and a settler could pick either; the keeper settles on the
+  first. Pyth's off-chain Hermes and benchmarks APIs answer 401 without a key (checked 1 Dec), so posting a
+  historical price for an exact second is not possible.
 - If nobody settles within 600 s, the creator can settle by hand only after 24 h; such markets are marked
   "creator fallback" in the app.
 - Only SOL/USD: the BTC and ETH push accounts on devnet were 4 and 14 days stale when checked.

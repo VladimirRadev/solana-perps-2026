@@ -6,8 +6,9 @@ pub const EXPO: i32 = -8;
 /// Strikes must be whole cents: 0.01 USD = 10^6 price units.
 pub const CENT: i64 = 1_000_000;
 /// A price counts for settlement only if it was published within this many seconds after expiry.
-/// The devnet push feed has a ~32 s heartbeat (measured 1 Dec 2026), so 600 s leaves room for ~18 pushes.
-pub const WINDOW_SECS: i64 = 600;
+/// The devnet push feed has a ~32 s heartbeat (measured 1 Dec 2026), so the window holds about two pushes: the
+/// settler has almost no choice of price, and the keeper polls every 2 s to settle on the first one.
+pub const WINDOW_SECS: i64 = 60;
 /// Reject prices whose confidence interval is wider than 1% of the price (100 bps).
 pub const MAX_CONF_BPS: u64 = 100;
 /// If nobody brings a valid price in the window, the creator may settle by hand only after this delay.
@@ -247,6 +248,9 @@ mod tests {
         assert_eq!(settle(&p(end), &FEED, 7_300_000_000, end), Ok(OUTCOME_YES));
         assert_eq!(settle(&p(end + WINDOW_SECS), &FEED, 7_300_000_000, end), Ok(OUTCOME_YES));
         assert_eq!(settle(&p(end + WINDOW_SECS + 1), &FEED, 7_300_000_000, end), Err(LogicError::OutsideWindow));
+        // the window is one minute: about two ~32 s devnet heartbeats, so the settler has little choice of price
+        assert_eq!(settle(&p(end + 60), &FEED, 7_300_000_000, end), Ok(OUTCOME_YES));
+        assert_eq!(settle(&p(end + 61), &FEED, 7_300_000_000, end), Err(LogicError::OutsideWindow));
     }
 
     #[test]

@@ -13,7 +13,7 @@ export const TOKEN_PROGRAM_ID = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9
 
 export const PRICE_SCALE = 1e8; // Pyth SOL/USD exponent is -8
 export const CENT = 1_000_000n; // strikes are whole cents
-export const WINDOW_SECS = 600;
+export const WINDOW_SECS = 60; // program/src/logic.rs WINDOW_SECS
 export const FALLBACK_DELAY_SECS = 86_400;
 export const RECORD_LEN = 184;
 
@@ -179,7 +179,7 @@ export function decodePyth(d: Buffer): PythPrice {
   };
 }
 
-/** The same rule as the program: the price must be published in [endTs, endTs + 600 s]. */
+/** The same rule as the program: the price must be published in [endTs, endTs + 60 s]. */
 export const inWindow = (publishTime: number, endTs: number) => publishTime >= endTs && publishTime <= endTs + WINDOW_SECS;
 
 export const usd = (units: bigint) => Number(units) / PRICE_SCALE;

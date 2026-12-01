@@ -5,7 +5,7 @@
   "type": "module",
   "workspaces": ["app"],
   "scripts": {
-    "test": "node --test shared/*.test.ts",
+    "test": "node --test shared/*.test.ts keeper/*.test.ts",
     "keeper": "node keeper/keeper.ts",
     "keeper:forever": "scripts/keeper-forever.sh",
     "dev": "npm --workspace app run dev",
