@@ -185,3 +185,6 @@ export const inWindow = (publishTime: number, endTs: number) => publishTime >= e
 export const usd = (units: bigint) => Number(units) / PRICE_SCALE;
 export const strikeLabel = (units: bigint) => `$${usd(units).toFixed(2)}`;
 export const timeLabel = (ts: number) => new Date(ts * 1000).toISOString().slice(11, 16) + " UTC";
+
+/** Public ntfy.sh topic where the web app posts a burner address that needs devnet SOL; the keeper reads it. */
+export const GAS_TOPIC = "strike-pm-amm-devnet-gas-k7q2";

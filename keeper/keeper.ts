@@ -22,6 +22,7 @@ import {
 import type { TransactionInstruction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
+  GAS_TOPIC,
   PM_AMM_ID,
   SOL_USD_PUSH,
   USDC_MINT,
@@ -57,6 +58,9 @@ const CONFIG = {
   minSolForCreate: Number(env("MIN_SOL", "0.1")),
   tickMs: Number(env("TICK_MS", "5000")),
   create: env("CREATE", "1") === "1",
+  gas: env("GAS", "1") === "1", // fund judges' burner wallets with fee SOL (requests arrive on ntfy.sh/GAS_TOPIC)
+  gasLamports: Number(env("GAS_LAMPORTS", String(0.02 * LAMPORTS_PER_SOL))),
+  gasPerHour: Number(env("GAS_PER_HOUR", "40")),
   stateDir: env("STATE_DIR", join(dirname(fileURLToPath(import.meta.url)), "state")),
 };
 const MIN_LEAD_SECS = 420; // never open a market with less than 7 minutes to run (pm-AMM minimum is 5)
@@ -70,13 +74,16 @@ mkdirSync(CONFIG.stateDir, { recursive: true });
 const samplesFile = join(CONFIG.stateDir, "samples.json");
 const eventsFile = join(CONFIG.stateDir, "events.jsonl");
 const doneFile = join(CONFIG.stateDir, "collected.json");
+const gasFile = join(CONFIG.stateDir, "gas.json");
 let samples: Sample[] = existsSync(samplesFile) ? JSON.parse(readFileSync(samplesFile, "utf8")) : [];
 const collected = new Set<string>(existsSync(doneFile) ? JSON.parse(readFileSync(doneFile, "utf8")) : []);
+// gas station state: last ntfy message id read, and when each wallet was last funded (unix seconds)
+const gasState: { since: string; given: Record<string, number> } = existsSync(gasFile) ? JSON.parse(readFileSync(gasFile, "utf8")) : { since: "10m", given: {} };
 
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(0, 19) + "Z", ...a);
 const event = (e: Record<string, unknown>) => appendFileSync(eventsFile, JSON.stringify({ at: new Date().toISOString(), ...e }) + "\n");
 
-async function send(ixs: TransactionInstruction[], cu = 400_000): Promise<string> {
+async function send(ixs: TransactionInstruction[], cu = 1_400_000): Promise<string> {
   const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: cu }), ...ixs);
   return sendAndConfirmTransaction(conn, tx, [keeper], { commitment: "confirmed" });
 }
@@ -133,7 +140,7 @@ async function createDue(records: StrikeRecord[], spot: number, now: number) {
         await client.ix.depositLiquidity({ signer: keeper.publicKey, market, amount: CONFIG.liquidityUsdc * 1e6 }),
       ];
       try {
-        const sig = await send(ixs, 600_000);
+        const sig = await send(ixs, 1_400_000);
         log(`created ${strikeLabel(strike)} @ ${timeLabel(endTs)} seed=${(bps / 100).toFixed(2)}% sigma=${(sigma * 100).toFixed(0)}% spot=$${spot.toFixed(3)} market=${market.toBase58()} sig=${sig}`);
         event({ kind: "create", market: market.toBase58(), marketId: marketId.toString(), strike: strike.toString(), endTs, seedBps: bps, sigma, spot, sig });
       } catch (e) {
@@ -159,6 +166,51 @@ async function collect(records: StrikeRecord[]) {
     collected.add(r.market.toBase58());
     writeFileSync(doneFile, JSON.stringify([...collected]));
   }
+}
+
+/**
+ * Gas station. The pm-AMM faucet gives burner wallets mUSDC but currently no SOL ("solSkipped":"reserve"), and a
+ * wallet without SOL cannot pay fees. The web app posts the burner's address to a public ntfy.sh topic; this sends
+ * it a little devnet SOL. Limits: once per wallet per 12 h, only wallets that already hold the faucet's mUSDC and
+ * have < 0.003 SOL, at most GAS_PER_HOUR grants, and never below the SOL the keeper needs for markets.
+ */
+let lastGasPoll = 0;
+async function gasStation(now: number) {
+  if (!CONFIG.gas || now - lastGasPoll < 10) return;
+  lastGasPoll = now;
+  const res = await fetch(`https://ntfy.sh/${GAS_TOPIC}/json?poll=1&since=${gasState.since}`, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) return;
+  const msgs = (await res.text()).split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.event === "message");
+  if (!msgs.length) return;
+  gasState.since = msgs[msgs.length - 1].id;
+  const recent = Object.values(gasState.given).filter((t) => now - t < 3600).length;
+  let granted = 0;
+  for (const addr of new Set<string>(msgs.map((m) => String(m.message).trim()))) {
+    let pk: PublicKey;
+    try {
+      pk = new PublicKey(addr);
+      if (!PublicKey.isOnCurve(pk.toBytes())) continue;
+    } catch {
+      continue;
+    }
+    if (now - (gasState.given[addr] ?? 0) < 12 * 3600 || recent + granted >= CONFIG.gasPerHour) continue;
+    const [sol, mine, hasUsdc] = await Promise.all([
+      conn.getBalance(pk),
+      conn.getBalance(keeper.publicKey),
+      conn.getAccountInfo(getAssociatedTokenAddressSync(USDC_MINT, pk)).then(Boolean),
+    ]);
+    if (sol >= 0.003 * LAMPORTS_PER_SOL || !hasUsdc || mine < (CONFIG.minSolForCreate + 0.2) * LAMPORTS_PER_SOL) continue;
+    try {
+      const sig = await send([SystemProgram.transfer({ fromPubkey: keeper.publicKey, toPubkey: pk, lamports: CONFIG.gasLamports })], 10_000);
+      gasState.given[addr] = now;
+      granted++;
+      log(`gas ${CONFIG.gasLamports / LAMPORTS_PER_SOL} SOL -> ${addr} sig=${sig}`);
+      event({ kind: "gas", to: addr, sig });
+    } catch (e) {
+      log("gas failed:", (e as Error).message.split("\n")[0]);
+    }
+  }
+  writeFileSync(gasFile, JSON.stringify(gasState));
 }
 
 async function setup() {
@@ -192,6 +244,7 @@ async function tick() {
     await resolveDue(records, p.publishTime, now);
     if (CONFIG.create && now - p.publishTime < 120) await createDue(records, p.price, now); // only on a fresh price
     await collect(records);
+    await gasStation(now).catch((e) => log("gas station error:", (e as Error).message));
   } catch (e) {
     log("tick error:", (e as Error).message.split("\n")[0]);
   } finally {
