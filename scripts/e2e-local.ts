@@ -129,12 +129,11 @@ await tc.send.claimWinnings(markets[0].market);
 console.log(`trader claimed: mUSDC ${t0} -> ${await usdc(trader)}`);
 const k0 = await usdc(keeper);
 for (const { market } of markets) {
-  try {
-    await send([await kc.ix.claimLpResiduals({ signer: keeper.publicKey, market }), await kc.ix.claimWinnings({ signer: keeper.publicKey, market })]);
-  } catch (e) {
-    console.log("  keeper collect:", String((e as Error).message).split("\n")[0].slice(0, 100));
-  }
+  await kc.send.claimLpResiduals(market);
+  await kc.send.claimWinnings(market);
 }
-console.log(`keeper collected: mUSDC ${k0} -> ${await usdc(keeper)}; push account ${SOL_USD_PUSH.toBase58().slice(0, 6)} used`);
+const k1 = await usdc(keeper);
+console.log(`keeper collected its liquidity: mUSDC ${k0} -> ${k1} (deposited 200)`);
+assert.ok(k1 > k0, "keeper got USDC back from its LP positions");
 console.log("E2E OK");
 process.exit(0);

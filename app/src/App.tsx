@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { SwapDirection } from "@pm-amm/sdk";
 import { inWindow, strikeLabel, timeLabel, usd, STRIKE_PROGRAM_ID, PM_AMM_ID, SOL_USD_PUSH, USDC_MINT, authorityPda, WINDOW_SECS } from "../../shared/strike.ts";
@@ -428,7 +428,7 @@ function HedgeView({ board, now, busy, onBuy }: { board: Board; now: number; bus
   const row = candidates.find((r) => r.rec.market.toBase58() === pick) ?? candidates[side === "long" ? candidates.length - 1 : 0];
   const tokenPrice = row ? (side === "long" ? 1 - row.st!.price : row.st!.price) : 0;
   const plan = row ? hedgePlan({ side, sizeSol: size, entry, strike: usd(row.rec.strike), tokenPrice }) : null;
-  const sorted = useMemo(() => [...candidates].sort((a, b) => a.rec.endTs - b.rec.endTs || Number(a.rec.strike - b.rec.strike)), [candidates]);
+  const sorted = [...candidates].sort((a, b) => a.rec.endTs - b.rec.endTs || Number(a.rec.strike - b.rec.strike));
   return (
     <section className="hedge">
       <h2>Hedge my perp</h2>

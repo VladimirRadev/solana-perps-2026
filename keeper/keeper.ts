@@ -150,20 +150,27 @@ async function createDue(records: StrikeRecord[], spot: number, now: number) {
   }
 }
 
-/** After resolution, turn the keeper's LP position into USDC: residual tokens out, then winning tokens -> USDC. */
+/** After resolution, turn the keeper's LP position into USDC: residual tokens out, then winning tokens -> USDC.
+ * send.* helpers (not ix.*) because they create the keeper's YES/NO token accounts, which it never held before. */
+const collectTries = new Map<string, number>();
 async function collect(records: StrikeRecord[]) {
   for (const r of records.filter((r) => r.status !== 0 && r.creator.equals(keeper.publicKey) && !collected.has(r.market.toBase58()))) {
+    const key = r.market.toBase58();
     try {
-      const ixs: TransactionInstruction[] = [];
-      if (await client.fetchLpPosition(r.market, keeper.publicKey)) ixs.push(await client.ix.claimLpResiduals({ signer: keeper.publicKey, market: r.market }));
-      ixs.push(await client.ix.claimWinnings({ signer: keeper.publicKey, market: r.market }));
-      const sig = await send(ixs);
-      log(`collected LP from ${r.market.toBase58()} sig=${sig}`);
-      event({ kind: "collect", market: r.market.toBase58(), sig });
+      if (await client.fetchLpPosition(r.market, keeper.publicKey)) {
+        const sig = await client.send.claimLpResiduals(r.market);
+        event({ kind: "collect", step: "claim_lp_residuals", market: key, sig });
+      }
+      const sig = await client.send.claimWinnings(r.market);
+      log(`collected LP from ${key} sig=${sig}`);
+      event({ kind: "collect", step: "claim_winnings", market: key, sig });
+      collected.add(key);
     } catch (e) {
-      log(`collect skipped ${r.market.toBase58()}:`, (e as Error).message.split("\n")[0]);
+      const n = (collectTries.get(key) ?? 0) + 1;
+      collectTries.set(key, n);
+      log(`collect ${key} failed (try ${n}):`, (e as Error).message.split("\n")[0]);
+      if (n >= 3) collected.add(key); // give up after 3 tries; the position can still be claimed by hand
     }
-    collected.add(r.market.toBase58());
     writeFileSync(doneFile, JSON.stringify([...collected]));
   }
 }
@@ -213,6 +220,24 @@ async function gasStation(now: number) {
   writeFileSync(gasFile, JSON.stringify(gasState));
 }
 
+/** Keep the keeper's mUSDC topped up from the pm-AMM faucet (1,000 per claim, 1 claim per wallet per hour); the faucet
+ * also drips devnet SOL to low wallets when its reserve allows. */
+let lastFaucet = 0;
+async function faucetTopUp(now: number) {
+  if (now - lastFaucet < 3700) return;
+  const bal = await conn.getTokenAccountBalance(getAssociatedTokenAddressSync(USDC_MINT, keeper.publicKey)).then((b) => b.value.uiAmount ?? 0).catch(() => 0);
+  const sol = (await conn.getBalance(keeper.publicKey)) / LAMPORTS_PER_SOL;
+  if (bal >= 10 * CONFIG.liquidityUsdc && sol >= 0.5) return;
+  lastFaucet = now;
+  const res = await fetch("https://pm-amm-devnet.vercel.app/api/faucet", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ wallet: keeper.publicKey.toBase58() }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  log(`faucet top-up (had ${bal} mUSDC): ${res.status} ${(await res.text()).slice(0, 120)}`);
+}
+
 async function setup() {
   const fees = getAssociatedTokenAddressSync(USDC_MINT, authority, true);
   if (!(await conn.getAccountInfo(fees))) {
@@ -245,6 +270,7 @@ async function tick() {
     if (CONFIG.create && now - p.publishTime < 120) await createDue(records, p.price, now); // only on a fresh price
     await collect(records);
     await gasStation(now).catch((e) => log("gas station error:", (e as Error).message));
+    if (CONFIG.rpc.includes("devnet")) await faucetTopUp(now).catch((e) => log("faucet error:", (e as Error).message));
   } catch (e) {
     log("tick error:", (e as Error).message.split("\n")[0]);
   } finally {
