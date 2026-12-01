@@ -1,6 +1,6 @@
 // Render docs/evidence.md from the keeper's and the test trader's event log (keeper/state/events.jsonl), with the
 // settlement data (Pyth price, confidence, publish time, settler) read back from each market's on-chain record.
-// Run: node scripts/evidence.ts   (env RPC_URL)
+// Run: node scripts/evidence.ts   (env RPC_URL, STATE_DIR, OUT)
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Connection } from "@solana/web3.js";
@@ -8,7 +8,7 @@ import { STRIKE_PROGRAM_ID, authorityPda, fetchRecords, usd } from "../shared/st
 
 const root = join(import.meta.dirname, "..");
 const rpc = process.env.RPC_URL ?? "https://api.devnet.solana.com";
-const events = readFileSync(join(root, "keeper/state/events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const events = readFileSync(join(process.env.STATE_DIR ?? join(root, "keeper/state"), "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const records = new Map((await fetchRecords(new Connection(rpc, "confirmed"))).map((r) => [r.market.toBase58(), r]));
 const tx = (s: string) => `[${s.slice(0, 10)}…](https://solscan.io/tx/${s}?cluster=devnet)`;
 const acc = (a: string) => `[${a.slice(0, 6)}…](https://solscan.io/account/${a}?cluster=devnet)`;
@@ -45,5 +45,5 @@ ${section("Claim (pm-AMM claim_winnings)", ["claim"], "time | wallet | mUSDC pai
 ${section("Keeper collects its liquidity (claim_lp_residuals, claim_winnings, then closes its token accounts)", ["collect", "close"], "time | step | market | tx", (e) => `| ${when(e)} | ${e.step ?? "close token accounts"} | ${acc(e.market)} | ${tx(e.sig)} |`)}
 ${section("Gas station grants (devnet SOL for fees)", ["gas"], "time | wallet | tx", (e) => `| ${when(e)} | ${acc(e.to)} | ${tx(e.sig)} |`)}
 `;
-writeFileSync(join(root, "docs/evidence.md"), md.replace(/\n{3,}/g, "\n\n"));
+writeFileSync(process.env.OUT ?? join(root, "docs/evidence.md"), md.replace(/\n{3,}/g, "\n\n"));
 console.log("wrote docs/evidence.md:", events.length, "events,", records.size, "records");

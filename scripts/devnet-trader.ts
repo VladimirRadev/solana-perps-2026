@@ -2,7 +2,7 @@
 // quote, waits for the keeper (or anyone) to settle it from Pyth, then claims the winning side. Each step is appended
 // to keeper/state/events.jsonl, which scripts/evidence.ts turns into docs/evidence.md.
 // The trader gets its fee SOL from the keeper (the same way the gas station funds judges' wallets).
-// Run: node scripts/devnet-trader.ts   (env TRADER_KEYPAIR, KEEPER_KEYPAIR, RPC_URL, USDC per side: AMOUNT)
+// Run: node scripts/devnet-trader.ts   (env TRADER_KEYPAIR, KEEPER_KEYPAIR, RPC_URL, STATE_DIR, USDC per side: AMOUNT)
 import { createRequire } from "node:module";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -24,7 +24,7 @@ const trader = load(process.env.TRADER_KEYPAIR ?? join(dir, "trader1.json"));
 const keeper = load(process.env.KEEPER_KEYPAIR ?? join(dir, "keeper.json"));
 const AMOUNT = Number(process.env.AMOUNT ?? "5") * 1e6;
 const client = PmAmmClient.fromProvider(new AnchorProvider(conn, new Wallet(trader), { commitment: "confirmed" }), PM_AMM_ID, USDC_MINT);
-const stateDir = join(import.meta.dirname, "../keeper/state");
+const stateDir = process.env.STATE_DIR ?? join(import.meta.dirname, "../keeper/state"); // same as the keeper's
 mkdirSync(stateDir, { recursive: true });
 const note = (e: Record<string, unknown>) => {
   console.log(JSON.stringify(e));
