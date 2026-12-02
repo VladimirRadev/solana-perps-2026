@@ -331,3 +331,10 @@ export function swapFee(tx: ParsedTxLike, feeAta: PublicKey, markets: Set<string
   const bal = (list?: TokenBal[] | null) => Number(list?.find((b) => b.accountIndex === i)?.uiTokenAmount.amount ?? 0);
   return { trader: keys[0], fee: (bal(tx.meta.postTokenBalances) - bal(tx.meta.preTokenBalances)) / 1e6 };
 }
+
+/** Manual settlement evidence check for the app: the record holds exactly the price, confidence and publish time
+ * that the linked transaction verified and wrote, published at or after expiry. */
+export function evidenceMatches(r: { settlePrice: bigint; settleConf: bigint; settlePublishTime: number; endTs: number }, tx: RpcTx | null) {
+  const u = pushUpdateFromTx(tx);
+  return !!u && u.price === r.settlePrice && u.conf === r.settleConf && u.publishTime === r.settlePublishTime && u.publishTime >= r.endTs;
+}

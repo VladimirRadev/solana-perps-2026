@@ -171,8 +171,10 @@ Transaction evidence for create → trade → resolve → claim: [`docs/evidence
 - If nobody settles within the 60 s window (keeper and every user offline, or an RPC outage), the oracle path is
   closed for good. From 15 min after expiry the market's creator can then settle it by hand: the keeper does this
   automatically for its markets, declaring the first Pyth push update published after expiry and that
-  transaction's signature. **This late path trusts the creator**: the program cannot re-check the declared price.
-  It is flagged "manual" in the market's record and shown as MANUAL, with a link to the Pyth transaction, in the app.
+  transaction's signature. **This late path trusts the creator**: the program cannot re-check the declared price; it
+  only requires a publish time between expiry and expiry + 15 min. It is flagged "manual" in the market's record and
+  shown as MANUAL in the app, which re-reads the linked Pyth transaction and shows "evidence matches" only if that
+  transaction verified and wrote exactly the declared price, confidence and publish time.
 - Only SOL/USD: the BTC and ETH push accounts on devnet were 4 and 14 days stale when checked.
 - The gas station is a convenience for judges (devnet SOL is scarce); it is rate-limited and has no value at risk.
 

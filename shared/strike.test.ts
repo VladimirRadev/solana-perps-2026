@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Buffer } from "buffer";
 import { PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
-import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapFee, pushUpdateFromTx, findPushUpdate } from "./strike.ts";
+import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapFee, pushUpdateFromTx, findPushUpdate, evidenceMatches } from "./strike.ts";
 import { readFileSync } from "node:fs";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import type { Connection } from "@solana/web3.js";
@@ -147,4 +147,14 @@ test("push update search fails loudly when a transaction cannot be read", async 
     getSignaturesForAddress: async () => [{ signature: fixture("push-update-v0").signature, blockTime: 1_796_173_219, err: null }],
   } as unknown as Connection;
   await assert.rejects(findPushUpdate(conn, 1_796_173_200));
+});
+
+test("manual settlement evidence: the record must hold exactly what the linked Pyth transaction wrote", () => {
+  const tx = fixture("push-update-v0");
+  const u = pushUpdateFromTx(tx)!;
+  const rec = { settlePrice: u.price, settleConf: u.conf, settlePublishTime: u.publishTime, endTs: 1_796_173_200 };
+  assert.equal(evidenceMatches(rec, tx), true);
+  assert.equal(evidenceMatches({ ...rec, settlePrice: u.price + 1n }, tx), false); // declared another price
+  assert.equal(evidenceMatches({ ...rec, endTs: u.publishTime + 1 }, tx), false); // update from before expiry
+  assert.equal(evidenceMatches(rec, fixture("push-read-v1")), false); // the transaction wrote no price
 });

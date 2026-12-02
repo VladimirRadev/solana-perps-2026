@@ -102,7 +102,8 @@ pub fn settle_manual(price: i64, publish_time: i64, strike: i64, end_ts: i64, no
     if now < end_ts + FALLBACK_DELAY_SECS {
         return Err(LogicError::TooEarly);
     }
-    if publish_time < end_ts {
+    // the first update after expiry comes within ~32 s; a later one would let the creator pick among many prices
+    if publish_time < end_ts || publish_time > end_ts + FALLBACK_DELAY_SECS {
         return Err(LogicError::OutsideWindow);
     }
     if price <= 0 {
@@ -344,6 +345,9 @@ mod tests {
         assert_eq!(settle_manual(k, end + 20, k, end, end + 900), Ok(OUTCOME_NO)); // a tie is NO, as on the oracle path
         assert_eq!(settle_manual(7_350_000_000, end - 1, k, end, end + 900), Err(LogicError::OutsideWindow));
         assert_eq!(settle_manual(0, end + 20, k, end, end + 900), Err(LogicError::NonPositivePrice));
+        // the declared update must come from before manual settlement opened, not a later, hand-picked one
+        assert_eq!(settle_manual(7_350_000_000, end + 900, k, end, end + 5000), Ok(OUTCOME_YES));
+        assert_eq!(settle_manual(7_350_000_000, end + 901, k, end, end + 5000), Err(LogicError::OutsideWindow));
     }
 
     #[test]

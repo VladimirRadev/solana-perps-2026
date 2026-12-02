@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { SwapDirection } from "@pm-amm/sdk";
 import type { PublicKey } from "@solana/web3.js";
-import { inWindow, strikeLabel, timeLabel, usd, STRIKE_PROGRAM_ID, PM_AMM_ID, SOL_USD_PUSH, USDC_MINT, authorityPda, WINDOW_SECS } from "../../shared/strike.ts";
+import { evidenceMatches, fetchTx, inWindow, strikeLabel, timeLabel, usd, STRIKE_PROGRAM_ID, PM_AMM_ID, SOL_USD_PUSH, USDC_MINT, authorityPda, WINDOW_SECS } from "../../shared/strike.ts";
+import type { StrikeRecord } from "../../shared/strike.ts";
 import { hedgePlan } from "../../shared/pricing.ts";
-import { FEE_ATA, closeEmpty, conn, errText, loadBoard, loadPositions, quote, settle, short, solscan, swap } from "./chain";
+import { FEE_ATA, RPC, closeEmpty, conn, errText, loadBoard, loadPositions, quote, settle, short, solscan, swap } from "./chain";
 import type { Board, Position, Row } from "./chain";
 import { injectedWallets, useWallet } from "./wallet";
 import type { WalletApi } from "./wallet";
@@ -434,7 +435,7 @@ function SettledView({ board, now, busy, onSettle }: { board: Board; now: number
                 published +{rec.settlePublishTime - rec.endTs}s · {rec.status === 2 ? "declared by the creator" : "settled by"} {short(rec.resolver.toBase58())}
                 {rec.settleSig && (
                   <>
-                    {" "}· <a href={solscan("tx", rec.settleSig)} target="_blank" rel="noreferrer">Pyth push tx</a>
+                    {" "}· <a href={solscan("tx", rec.settleSig)} target="_blank" rel="noreferrer">Pyth push tx</a> · <Evidence rec={rec} />
                   </>
                 )}
               </span>
@@ -456,6 +457,19 @@ async function openSettleTx(record: PublicKey) {
   const w = window.open("", "_blank");
   const [last] = await conn.getSignaturesForAddress(record, { limit: 1 });
   if (w && last) w.location.href = solscan("tx", last.signature);
+}
+
+/** Manual settlement: re-read the declared Pyth transaction and say whether the record matches what it wrote. */
+function Evidence({ rec }: { rec: StrikeRecord }) {
+  const [state, setState] = useState<"checking" | "match" | "mismatch" | "unreadable">("checking");
+  useEffect(() => {
+    fetchTx(RPC, rec.settleSig!)
+      .then((tx) => setState(evidenceMatches(rec, tx) ? "match" : "mismatch"))
+      .catch(() => setState("unreadable"));
+  }, [rec.settleSig]); // eslint-disable-line react-hooks/exhaustive-deps -- once per record, not per board refresh
+  if (state === "match") return <span className="up">evidence matches</span>;
+  if (state === "mismatch") return <b className="down">evidence does NOT match</b>;
+  return <span className="muted">{state === "checking" ? "checking evidence…" : "evidence not readable now"}</span>;
 }
 
 function HedgeView({ board, now, busy, onBuy }: { board: Board; now: number; busy: string | null; onBuy: (row: Row, dir: SwapDirection, usdc: number) => void }) {
