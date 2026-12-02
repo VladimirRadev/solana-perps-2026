@@ -7,7 +7,8 @@
 //!   0 CreateMarket  { market_id u64, end_ts i64, strike i64 (1e-8 USD, whole cents), initial_price_bps u16 }
 //!   1 Resolve       {}            anyone, with the Pyth SOL/USD push account
 //!   2 ResolveFallback { price i64, conf u64, publish_time i64, push_sig [u8; 64] }  creator only, from 15 min after
-//!     expiry if nobody resolved by oracle in the 60 s window. Outcome = declared price > strike; flagged "manual".
+//!     expiry if nobody resolved by oracle in the 60 s window, and refused while the Pyth push account still holds a
+//!     valid price in that window. Outcome = declared price > strike; flagged "manual".
 
 pub mod logic;
 
@@ -52,6 +53,7 @@ pub enum StrikeError {
     AlreadyResolved,
     TooEarly,
     Price,
+    OracleOpen,
 }
 
 impl From<StrikeError> for ProgramError {
@@ -289,6 +291,7 @@ fn resolve_fallback(program_id: &Pubkey, accounts: &[AccountInfo], args: &[u8]) 
     let record_acc = next_account_info(it)?;
     let authority = next_account_info(it)?;
     let market = next_account_info(it)?;
+    let price_acc = next_account_info(it)?;
     let pm = next_account_info(it)?;
 
     if args.len() != 8 + 8 + 8 + 64 {
@@ -303,6 +306,12 @@ fn resolve_fallback(program_id: &Pubkey, accounts: &[AccountInfo], args: &[u8]) 
     }
     if r.status != STATUS_OPEN {
         return Err(StrikeError::AlreadyResolved.into());
+    }
+    if price_acc.key != &SOL_USD_PUSH || price_acc.owner != &PYTH_RECEIVER_ID {
+        return Err(StrikeError::BadAccount.into());
+    }
+    if oracle_open(&price_acc.try_borrow_data()?, &SOL_USD_FEED_ID, r.strike, r.end_ts) {
+        return Err(StrikeError::OracleOpen.into());
     }
     let clock = Clock::get()?;
     let outcome = settle_manual(price, publish_time, r.strike, r.end_ts, clock.unix_timestamp)?;

@@ -172,7 +172,8 @@ Transaction evidence for create → trade → resolve → claim: [`docs/evidence
   closed for good. From 15 min after expiry the market's creator can then settle it by hand: the keeper does this
   automatically for its markets, declaring the first Pyth push update published after expiry and that
   transaction's signature. **This late path trusts the creator**: the program cannot re-check the declared price; it
-  only requires a publish time between expiry and expiry + 15 min. It is flagged "manual" in the market's record and
+  only requires a publish time between expiry and expiry + 15 min, and refuses while the Pyth account still holds a
+  valid price inside the 60 s window (then anyone must settle from the oracle). It is flagged "manual" in the market's record and
   shown as MANUAL in the app, which re-reads the linked Pyth transaction and shows "evidence matches" only if that
   transaction verified and wrote exactly the declared price, confidence and publish time.
 - Only SOL/USD: the BTC and ETH push accounts on devnet were 4 and 14 days stale when checked.

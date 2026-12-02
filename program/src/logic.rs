@@ -95,6 +95,12 @@ pub fn settle(p: &PythPrice, feed_id: &[u8; 32], strike: i64, end_ts: i64) -> Re
     Ok(if p.price > strike { OUTCOME_YES } else { OUTCOME_NO })
 }
 
+/// True while the oracle path can still settle this market: the push account holds a valid price inside the window.
+/// Manual settlement is refused then, so the creator can never override a price anyone could bring.
+pub fn oracle_open(push_account: &[u8], feed_id: &[u8; 32], strike: i64, end_ts: i64) -> bool {
+    parse_price_update(push_account).and_then(|p| settle(&p, feed_id, strike, end_ts)).is_ok()
+}
+
 /// Manual settlement (creator only, from end_ts + 15 min). The program cannot check this price any more (the push
 /// account has moved on), so the creator declares the Pyth update it used; the outcome follows from that price by
 /// the same rule as the oracle path, and the record is flagged STATUS_FALLBACK ("manual").
@@ -348,6 +354,17 @@ mod tests {
         // the declared update must come from before manual settlement opened, not a later, hand-picked one
         assert_eq!(settle_manual(7_350_000_000, end + 900, k, end, end + 5000), Ok(OUTCOME_YES));
         assert_eq!(settle_manual(7_350_000_000, end + 901, k, end, end + 5000), Err(LogicError::OutsideWindow));
+    }
+
+    #[test]
+    fn manual_settlement_is_refused_while_the_oracle_path_works() {
+        let end = 1_000_000;
+        let acc = |t| account_bytes(&[1], 7_350_000_000, 1_000_000, -8, t);
+        assert!(oracle_open(&acc(end + 30), &FEED, 7_300_000_000, end)); // a valid price in the window: use Resolve
+        assert!(!oracle_open(&acc(end + 61), &FEED, 7_300_000_000, end));
+        assert!(!oracle_open(&acc(end - 1), &FEED, 7_300_000_000, end));
+        assert!(!oracle_open(&acc(end + 30), &[8u8; 32], 7_300_000_000, end)); // not the SOL/USD feed
+        assert!(!oracle_open(&[0u8; 10], &FEED, 7_300_000_000, end));
     }
 
     #[test]

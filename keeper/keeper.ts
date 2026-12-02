@@ -163,6 +163,8 @@ function warnMissed(now: number) {
 }
 
 /**
+ * shortcut: if the feed froze right after an in-window price, the program refuses manual settlement (OracleOpen, 0x6)
+ * and the keeper only logs it every 5 min; the app's Settle button (oracle path) settles such a market.
  * Manual settlement of our markets that missed the 60 s oracle window (keeper or RPC down): from 15 min after expiry
  * the creator declares the first Pyth push update published at or after expiry, with that transaction's signature.
  * The program cannot re-check it, so it is trusted and flagged "manual" on chain and in the app.

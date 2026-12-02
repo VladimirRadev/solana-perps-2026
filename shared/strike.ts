@@ -119,6 +119,7 @@ export function fallbackIx(creator: PublicKey, market: PublicKey, ev: PushUpdate
       { pubkey: recordPda(market), isSigner: false, isWritable: true },
       { pubkey: authorityPda(), isSigner: false, isWritable: false },
       { pubkey: market, isSigner: false, isWritable: true },
+      { pubkey: SOL_USD_PUSH, isSigner: false, isWritable: false },
       { pubkey: PM_AMM_ID, isSigner: false, isWritable: false },
     ],
     data,

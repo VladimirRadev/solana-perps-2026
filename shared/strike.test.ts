@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Buffer } from "buffer";
 import { PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
-import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapFee, pushUpdateFromTx, findPushUpdate, evidenceMatches } from "./strike.ts";
+import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapFee, pushUpdateFromTx, findPushUpdate, evidenceMatches, SOL_USD_PUSH, PM_AMM_ID } from "./strike.ts";
 import { readFileSync } from "node:fs";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import type { Connection } from "@solana/web3.js";
@@ -85,6 +85,8 @@ test("manual settlement instruction carries the declared Pyth update", () => {
   const sig = bs58.encode(Buffer.alloc(64, 9));
   const ix = fallbackIx(PublicKey.default, pmMarketPda(1n), { price: 7_349_108_644n, conf: 2_488_828n, publishTime: 1_796_156_569, sig });
   assert.equal(ix.data.length, 1 + 8 + 8 + 8 + 64);
+  // creator, record, authority, market, the Pyth push account (the program refuses while it can still settle), pm-AMM
+  assert.ok(ix.keys[4].pubkey.equals(SOL_USD_PUSH) && ix.keys[5].pubkey.equals(PM_AMM_ID));
   assert.equal(ix.data[0], 2);
   assert.equal(ix.data.readBigInt64LE(1), 7_349_108_644n);
   assert.equal(ix.data.readBigUInt64LE(9), 2_488_828n);

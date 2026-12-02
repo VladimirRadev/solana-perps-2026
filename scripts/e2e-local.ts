@@ -52,7 +52,7 @@ const tc = clientFor(trader);
 const send = (ixs: TransactionInstruction[], signer = keeper, cu = 1_400_000) =>
   sendAndConfirmTransaction(conn, new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: cu }), ...ixs), [signer], { commitment: "confirmed" });
 const usdc = async (owner: Keypair) => Number((await conn.getTokenAccountBalance(getAssociatedTokenAddressSync(USDC_MINT, owner.publicKey))).value.amount) / 1e6;
-// Strike error codes (program/src/lib.rs StrikeError): 2 BadAccount, 3 AlreadyResolved, 4 TooEarly, 5 Price
+// Strike error codes (program/src/lib.rs StrikeError): 2 BadAccount, 3 AlreadyResolved, 4 TooEarly, 5 Price, 6 OracleOpen
 const fails = async (p: Promise<unknown>, what: string, code?: number) => {
   try {
     await p;
@@ -126,7 +126,8 @@ await fails(send([fallbackIx(keeper.publicKey, marketB, evidence)]), "manual set
 while (now() < END + 3) await sleep(2000);
 const forged = resolveIx(trader.publicKey, markets[0].market);
 forged.keys[4] = { pubkey: getAssociatedTokenAddressSync(USDC_MINT, trader.publicKey), isSigner: false, isWritable: false };
-await fails(send([forged], trader), "resolve with a non-Pyth price account");
+await fails(send([forged], trader), "resolve with a non-Pyth price account", 2);
+await fails(send([fallbackIx(keeper.publicKey, A, evidence)]), "manual settlement while a valid Pyth price is in the window", 6);
 let resolved = false;
 for (let i = 0; i < 15 && !resolved; i++) {
   try {
