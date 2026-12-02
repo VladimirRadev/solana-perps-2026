@@ -96,7 +96,7 @@ Phantom or Solflare work too (wallet menu, switch the wallet to devnet).
 ```bash
 npm install
 npm test                         # 26 TypeScript tests (pricing, hedge, encoding, decoders, keeper rules)
-(cd program && cargo test)       # 9 Rust tests (Pyth parsing, settlement and manual rules, names, record layout)
+(cd program && cargo test)       # 10 Rust tests (Pyth parsing, settlement and manual rules, names, record layout)
 node scripts/e2e-local.ts        # full cycle + every account check, on a local validator with the real pm-AMM
 npm run dev                      # web app on http://localhost:5173 (devnet; ?rpc=<url> to override)
 npm run keeper                   # the keeper (see below)
