@@ -20,7 +20,7 @@ import {
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import type { TransactionInstruction } from "@solana/web3.js";
-import { createAssociatedTokenAccountIdempotentInstruction, createBurnInstruction, createCloseAccountInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
   GAS_TOPIC,
   PM_AMM_ID,
@@ -28,6 +28,7 @@ import {
   SOL_USD_PUSH,
   USDC_MINT,
   authorityPda,
+  closeOutcomeIxs,
   createMarketIx,
   decodePyth,
   decodeRecord,
@@ -35,7 +36,6 @@ import {
   fetchRecords,
   findPushUpdate,
   marketIdFor,
-  noMintPda,
   pmMarketPda,
   recordPda,
   resolveIx,
@@ -43,7 +43,6 @@ import {
   strikeUnits,
   timeLabel,
   usd,
-  yesMintPda,
 } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
 import { fairYesProb, ladderStrikes, pace, realizedVol, seedBps } from "../shared/pricing.ts";
@@ -280,17 +279,9 @@ async function collect(records: StrikeRecord[]) {
   }
 }
 
-/** The claims above opened the keeper's YES and NO token accounts. Burn the losing side (worthless after settlement)
- * and close both, which returns their rent (2 x 0.002 SOL per market). A winning balance left over is kept. */
+/** The claims above opened the keeper's YES and NO token accounts: close them for their rent (losing side burned). */
 async function closeOutcomeAccounts(r: StrikeRecord) {
-  const ixs: TransactionInstruction[] = [];
-  for (const [mint, losing] of [[yesMintPda(r.market), r.outcome === 2], [noMintPda(r.market), r.outcome === 1]] as const) {
-    const ata = getAssociatedTokenAddressSync(mint, keeper.publicKey);
-    const bal = await conn.getTokenAccountBalance(ata).then((b) => BigInt(b.value.amount), () => null);
-    if (bal === null || (bal > 0n && !losing)) continue;
-    if (bal > 0n) ixs.push(createBurnInstruction(ata, mint, keeper.publicKey, bal));
-    ixs.push(createCloseAccountInstruction(ata, keeper.publicKey, keeper.publicKey));
-  }
+  const ixs = await closeOutcomeIxs(conn, keeper.publicKey, r);
   if (ixs.length) event({ kind: "close", market: r.market.toBase58(), sig: await send(ixs, 60_000) });
 }
 

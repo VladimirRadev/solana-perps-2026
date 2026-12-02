@@ -4,6 +4,7 @@ import { Buffer } from "buffer";
 import bs58 from "bs58";
 import { PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY, TransactionInstruction } from "@solana/web3.js";
 import type { Connection } from "@solana/web3.js";
+import { createBurnInstruction, createCloseAccountInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 
 export const STRIKE_PROGRAM_ID = new PublicKey("B44oiLnJpiY5B6V1H7WTY2vKtYnYZZYhvfbh6GEFTckc");
 /** The Strike keeper. Anyone can create Strike markets; the app lists only the keeper's, so nobody can fill the
@@ -254,4 +255,20 @@ export async function findPushUpdate(conn: Connection, endTs: number): Promise<P
     }
   }
   return null;
+}
+
+/**
+ * Give back the rent of a wallet's YES/NO token accounts for one market (about 0.002 SOL each): close each empty
+ * one; after settlement also burn the losing side (worth nothing then) and close it. Tokens with value are kept.
+ */
+export async function closeOutcomeIxs(conn: Connection, owner: PublicKey, r: { market: PublicKey; outcome: number }) {
+  const ixs: TransactionInstruction[] = [];
+  for (const [mint, losing] of [[yesMintPda(r.market), r.outcome === 2], [noMintPda(r.market), r.outcome === 1]] as const) {
+    const ata = getAssociatedTokenAddressSync(mint, owner);
+    const bal = await conn.getTokenAccountBalance(ata).then((b) => BigInt(b.value.amount), () => null);
+    if (bal === null || (bal > 0n && !losing)) continue;
+    if (bal > 0n) ixs.push(createBurnInstruction(ata, mint, owner, bal));
+    ixs.push(createCloseAccountInstruction(ata, owner, owner));
+  }
+  return ixs;
 }

@@ -10,6 +10,7 @@ import {
   USDC_MINT,
   WINDOW_SECS,
   authorityPda,
+  closeOutcomeIxs,
   decodePyth,
   fetchRecords,
   noMintPda,
@@ -84,6 +85,13 @@ export async function swap(client: PmAmmClient, market: PublicKey, dir: SwapDire
   const q = quoteSwap(m, dir, amountRaw);
   const sig: string = await client.send.swap(market, dir, amountRaw, minOutput(q, 150));
   return { sig, out: q.out / 1e6 };
+}
+
+/** After a full sell or a claim, close the wallet's emptied YES/NO token accounts (after settlement the losing side
+ * is burned first) to give back their rent, about 0.002 SOL each. Best effort: the trade itself is already done. */
+export async function closeEmpty(client: PmAmmClient, rec: StrikeRecord) {
+  const ixs = await closeOutcomeIxs(conn, client.walletPubkey(), rec).catch(() => []);
+  if (ixs.length) await client.sendIxs(ixs).catch(() => undefined);
 }
 
 export const quote = (m: MarketAccount, dir: SwapDirection, amountRaw: number) => quoteSwap(m, dir, amountRaw);

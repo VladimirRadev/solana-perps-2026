@@ -4,7 +4,7 @@ import type { SwapDirection } from "@pm-amm/sdk";
 import type { PublicKey } from "@solana/web3.js";
 import { inWindow, strikeLabel, timeLabel, usd, STRIKE_PROGRAM_ID, PM_AMM_ID, SOL_USD_PUSH, USDC_MINT, authorityPda, WINDOW_SECS } from "../../shared/strike.ts";
 import { hedgePlan } from "../../shared/pricing.ts";
-import { FEE_ATA, conn, errText, loadBoard, loadPositions, quote, settle, short, solscan, swap } from "./chain";
+import { FEE_ATA, closeEmpty, conn, errText, loadBoard, loadPositions, quote, settle, short, solscan, swap } from "./chain";
 import type { Board, Position, Row } from "./chain";
 import { injectedWallets, useWallet } from "./wallet";
 import type { WalletApi } from "./wallet";
@@ -109,8 +109,20 @@ export function App() {
             onSettle={(row) => run(`settle-${row.rec.market}`, `Settled ${strikeLabel(row.rec.strike)} at ${timeLabel(row.rec.endTs)} from Pyth`, () => settle(wallet.client!, row.rec.market))} />
         ) : tab === "Portfolio" ? (
           <PortfolioView board={board} positions={positions} now={now} busy={busy} wallet={wallet}
-            onSell={(p) => run(`sell-${p.tokenAccount}`, `Sold ${p.amount.toFixed(2)} ${p.side === "yes" ? "HIGHER" : "LOWER"}`, () => swap(wallet.client!, p.rec.market, p.side === "yes" ? "yesToUsdc" : "noToUsdc", Math.floor(p.amount * 1e6)))}
-            onClaim={(p) => run(`claim-${p.tokenAccount}`, `Claimed ${p.amount.toFixed(2)} mUSDC`, () => wallet.client!.send.claimWinnings(p.rec.market))}
+            onSell={(p) =>
+              run(`sell-${p.tokenAccount}`, `Sold ${p.amount.toFixed(2)} ${p.side === "yes" ? "HIGHER" : "LOWER"}`, async () => {
+                const r = await swap(wallet.client!, p.rec.market, p.side === "yes" ? "yesToUsdc" : "noToUsdc", Math.round(p.amount * 1e6));
+                await closeEmpty(wallet.client!, p.rec);
+                return r;
+              })
+            }
+            onClaim={(p) =>
+              run(`claim-${p.tokenAccount}`, `Claimed ${p.amount.toFixed(2)} mUSDC`, async () => {
+                const sig = await wallet.client!.send.claimWinnings(p.rec.market);
+                await closeEmpty(wallet.client!, p.rec);
+                return sig;
+              })
+            }
             onSettle={(row) => run(`settle-${row.rec.market}`, `Settled from Pyth`, () => settle(wallet.client!, row.rec.market))} />
         ) : tab === "Settled" ? (
           <SettledView board={board} now={now} busy={busy} onSettle={(row) => run(`settle-${row.rec.market}`, `Settled from Pyth`, () => settle(wallet.client!, row.rec.market))} />

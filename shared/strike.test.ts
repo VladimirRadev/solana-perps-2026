@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { Buffer } from "buffer";
 import { PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
-import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN } from "./strike.ts";
+import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda } from "./strike.ts";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import type { Connection } from "@solana/web3.js";
 
 test("market ids are deterministic and below 2^52", () => {
   const a = marketIdFor(1796133600, 7_350_000_000n);
@@ -87,4 +89,20 @@ test("manual settlement instruction carries the declared Pyth update", () => {
   assert.equal(ix.data.readBigUInt64LE(9), 2_488_828n);
   assert.equal(ix.data.readBigInt64LE(17), 1_796_156_569n);
   assert.ok(ix.data.subarray(25).equals(Buffer.alloc(64, 9)));
+});
+
+test("outcome token accounts: close empty ones, burn and close the losing side after settlement, keep value", async () => {
+  const owner = new PublicKey("7sFYtdtvdurK2C4DxN92FxLdURC3T9vyit1rSvegazpE");
+  const market = pmMarketPda(1n);
+  const yes = getAssociatedTokenAddressSync(yesMintPda(market), owner);
+  const no = getAssociatedTokenAddressSync(noMintPda(market), owner);
+  const fake = (bal: Record<string, bigint>) =>
+    ({ getTokenAccountBalance: async (a: PublicKey) => (a.toBase58() in bal ? { value: { amount: String(bal[a.toBase58()]) } } : Promise.reject(new Error("could not find account"))) }) as unknown as Connection;
+  const kinds = (ixs: { data: Buffer }[]) => ixs.map((i) => ({ 8: "burn", 9: "close" })[i.data[0]]);
+  // sold everything before settlement: the empty YES account closes, NO (still worth something) stays
+  assert.deepEqual(kinds(await closeOutcomeIxs(fake({ [yes.toBase58()]: 0n, [no.toBase58()]: 5n }), owner, { market, outcome: 0 })), ["close"]);
+  // YES won and was claimed (0 left); NO lost: burn its 5 then close both
+  assert.deepEqual(kinds(await closeOutcomeIxs(fake({ [yes.toBase58()]: 0n, [no.toBase58()]: 5n }), owner, { market, outcome: 1 })), ["close", "burn", "close"]);
+  // unclaimed winnings are never burned; missing accounts are skipped
+  assert.deepEqual(kinds(await closeOutcomeIxs(fake({ [yes.toBase58()]: 3n }), owner, { market, outcome: 1 })), []);
 });
