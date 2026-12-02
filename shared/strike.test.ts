@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Buffer } from "buffer";
 import { PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
-import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapFee, pushUpdateFromTx, findPushUpdate, evidenceMatches, SOL_USD_PUSH, PM_AMM_ID } from "./strike.ts";
+import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapStats, pushUpdateFromTx, findPushUpdate, evidenceMatches, SOL_USD_PUSH, PM_AMM_ID } from "./strike.ts";
 import { readFileSync } from "node:fs";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import type { Connection } from "@solana/web3.js";
@@ -110,22 +110,26 @@ test("outcome token accounts: close empty ones, burn and close the losing side a
   assert.deepEqual(kinds(await closeOutcomeIxs(fake({ [yes.toBase58()]: 3n }), owner, { market, outcome: 1 })), []);
 });
 
-test("stats: a swap's creator fee is read from the fee account's balance change, only on the keeper's markets", () => {
-  const [trader, fee, mine, theirs] = [1, 2, 3, 4].map((n) => new PublicKey(Buffer.alloc(32, n)));
-  const tx = (market: PublicKey, before: string, after: string, log = "Program log: Instruction: Swap") => ({
-    transaction: { message: { accountKeys: [trader, fee, market].map((pubkey) => ({ pubkey })) } },
+test("stats: volume is the keeper market vault's balance change, only in a swap the pm-AMM program executed", () => {
+  const [trader, fee, vault, other, evil] = [1, 2, 3, 4, 5].map((n) => new PublicKey(Buffer.alloc(32, n)));
+  const pm = PM_AMM_ID.toBase58();
+  const swapLogs = [`Program ${pm} invoke [1]`, "Program log: Instruction: Swap", "Program Tokenkeg invoke [2]", "Program log: Instruction: Transfer", "Program Tokenkeg success", `Program ${pm} success`];
+  const tx = (v: PublicKey, logs: string[], vaultBefore = "250000000", vaultAfter = "259800000") => ({
+    transaction: { message: { accountKeys: [trader, fee, v].map((pubkey) => ({ pubkey })) } },
     meta: {
-      logMessages: [log],
-      preTokenBalances: [{ accountIndex: 1, uiTokenAmount: { amount: before } }],
-      postTokenBalances: [{ accountIndex: 1, uiTokenAmount: { amount: after } }],
+      logMessages: logs,
+      preTokenBalances: [{ accountIndex: 1, uiTokenAmount: { amount: "500000" } }, { accountIndex: 2, uiTokenAmount: { amount: vaultBefore } }],
+      postTokenBalances: [{ accountIndex: 1, uiTokenAmount: { amount: "600000" } }, { accountIndex: 2, uiTokenAmount: { amount: vaultAfter } }],
     },
   });
-  const ours = new Set([mine.toBase58()]);
-  assert.deepEqual(swapFee(tx(mine, "500000", "600000"), fee, ours), { trader: trader.toBase58(), fee: 0.1 });
-  assert.deepEqual(swapFee(tx(mine, "0", "250000"), fee, ours), { trader: trader.toBase58(), fee: 0.25 });
-  assert.equal(swapFee(tx(theirs, "0", "100000"), fee, ours), null); // someone else's Strike market
-  assert.equal(swapFee(tx(mine, "0", "100000", "Program log: Instruction: ClaimWinnings"), fee, ours), null);
-  assert.equal(swapFee(null, fee, ours), null);
+  const ours = new Set([vault.toBase58()]);
+  assert.deepEqual(swapStats(tx(vault, swapLogs), fee, ours), { trader: trader.toBase58(), fee: 0.1, volume: 9.8 }); // a buy
+  assert.equal(swapStats(tx(vault, swapLogs, "259800000", "250000000"), fee, ours)!.volume, 9.8); // a sell pays out
+  assert.equal(swapStats(tx(other, swapLogs), fee, ours), null); // not one of the keeper's markets
+  // "Instruction: Swap" logged by some other program does not count
+  assert.equal(swapStats(tx(vault, [`Program ${evil.toBase58()} invoke [1]`, "Program log: Instruction: Swap", `Program ${evil.toBase58()} success`]), fee, ours), null);
+  assert.equal(swapStats(tx(vault, [`Program ${pm} invoke [1]`, "Program log: Instruction: ClaimWinnings", `Program ${pm} success`]), fee, ours), null);
+  assert.equal(swapStats(null, fee, ours), null);
 });
 
 // Real devnet transactions on the SOL/USD push account around the 01:00 UTC expiry of 2 Dec 2026 (1796173200).

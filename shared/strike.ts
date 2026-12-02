@@ -322,15 +322,28 @@ type ParsedTxLike = {
 } | null;
 type TokenBal = { accountIndex: number; uiTokenAmount: { amount: string } };
 
-/** For the Stats tab: the trader (fee payer) and the creator fee in mUSDC of one swap on one of `markets`, read from
- * the fee account's balance change in that transaction; null for anything else. */
-export function swapFee(tx: ParsedTxLike, feeAta: PublicKey, markets: Set<string>) {
-  if (!tx?.meta?.logMessages?.some((l) => l.includes("Instruction: Swap"))) return null;
+/** True when the pm-AMM program itself logged "Instruction: Swap" (another program can print the same text). */
+const pmAmmSwapped = (logs: string[]) => {
+  const stack: string[] = [];
+  for (const l of logs) {
+    const m = l.match(/^Program (\w+) (invoke \[\d+\]|success|failed)/);
+    if (m) m[2].startsWith("invoke") ? stack.push(m[1]) : stack.pop();
+    else if (l === "Program log: Instruction: Swap" && stack[stack.length - 1] === PM_AMM_ID.toBase58()) return true;
+  }
+  return false;
+};
+
+/** For the Stats tab: one swap executed by pm-AMM on one of the keeper's markets (`vaults` = their vault addresses):
+ * the trader (fee payer), the creator fee (the fee account's balance change) and the volume (the market vault's
+ * balance change, whichever direction). null for anything else. */
+export function swapStats(tx: ParsedTxLike, feeAta: PublicKey, vaults: Set<string>) {
+  if (!tx?.meta?.logMessages || !pmAmmSwapped(tx.meta.logMessages)) return null;
   const keys = tx.transaction.message.accountKeys.map((k) => k.pubkey.toBase58());
-  if (!keys.some((k) => markets.has(k))) return null;
-  const i = keys.indexOf(feeAta.toBase58());
-  const bal = (list?: TokenBal[] | null) => Number(list?.find((b) => b.accountIndex === i)?.uiTokenAmount.amount ?? 0);
-  return { trader: keys[0], fee: (bal(tx.meta.postTokenBalances) - bal(tx.meta.preTokenBalances)) / 1e6 };
+  const v = keys.findIndex((k) => vaults.has(k));
+  if (v < 0) return null;
+  const bal = (i: number, list?: TokenBal[] | null) => Number(list?.find((b) => b.accountIndex === i)?.uiTokenAmount.amount ?? 0);
+  const delta = (i: number) => bal(i, tx.meta!.postTokenBalances) - bal(i, tx.meta!.preTokenBalances);
+  return { trader: keys[0], fee: delta(keys.indexOf(feeAta.toBase58())) / 1e6, volume: Math.abs(delta(v)) / 1e6 };
 }
 
 /** Manual settlement evidence check for the app: the record holds exactly the price, confidence and publish time
