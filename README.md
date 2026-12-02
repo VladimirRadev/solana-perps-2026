@@ -6,7 +6,8 @@ Strike opens a ladder of short-dated SOL price markets every hour, prices them a
 trade Higher/Lower in one tap, and settles them with a Solana program that reads the Pyth SOL/USD price published
 right after expiry. No admin picks the outcome. Solana devnet, test money only.
 
-- Live app: _see the submission_ (static site, works with a browser burner wallet: nothing to install)
+- Live app: https://vladimirradev.github.io/solana-perps-2026/ (static site on Solana devnet, works with a browser
+  burner wallet: nothing to install)
 - Built for the Solana Foundation hackathon "Perps and Prediction Markets" (1–8 Dec 2026) and the
   "Best use of the pm-AMM by PREDICT" bounty.
 
