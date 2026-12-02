@@ -31,13 +31,10 @@ import {
   closeOutcomeIxs,
   createMarketIx,
   decodePyth,
-  decodeRecord,
   fallbackIx,
   fetchRecords,
   findPushUpdate,
-  marketIdFor,
-  pmMarketPda,
-  recordPda,
+  randomMarketId,
   resolveIx,
   strikeLabel,
   strikeUnits,
@@ -223,8 +220,9 @@ async function createDue(records: StrikeRecord[], spot: number, now: number) {
         log(`not creating: keeper has ${sol.toFixed(3)} SOL (< ${CONFIG.minSolForCreate}); fund ${keeper.publicKey.toBase58()}`);
         return;
       }
-      const marketId = await freeMarketId(endTs, strike);
-      if (marketId === null) continue;
+      // random id; restart safety comes from missingStrikes (own records). A send that throws has not landed:
+      // sendAndConfirmTransaction waits until the blockhash expires, and records are re-read before the retry.
+      const marketId = randomMarketId();
       const bps = seedBps(fairYesProb(spot, usd(strike), sigma, tau));
       const { ix, market } = createMarketIx({ creator: keeper.publicKey, marketId, endTs, strike, seedBps: bps });
       const topUp = CONFIG.pmRentLamports - (await conn.getBalance(authority));
@@ -244,22 +242,6 @@ async function createDue(records: StrikeRecord[], spot: number, now: number) {
       }
     }
   }
-}
-
-/**
- * pm-AMM market ids are first come, first served, and ours are predictable, so someone could take one first. Use the
- * first id whose market does not exist yet; null if the market is already ours (records not re-read yet).
- */
-async function freeMarketId(endTs: number, strike: bigint): Promise<bigint | null> {
-  for (let n = 0; n < 5; n++) {
-    const id = marketIdFor(endTs, strike, n);
-    const market = pmMarketPda(id);
-    const [m, rec] = await conn.getMultipleAccountsInfo([market, recordPda(market)]);
-    if (!m || !m.owner.equals(PM_AMM_ID)) return id; // free (lamports someone sent there do not block pm-AMM init)
-    if (rec && decodeRecord(recordPda(market), Buffer.from(rec.data))?.creator.equals(keeper.publicKey)) return null;
-    log(`market id ${id} for ${strikeLabel(strike)} @ ${timeLabel(endTs)} is taken by someone else; trying the next one`);
-  }
-  return null;
 }
 
 /** After resolution, turn the keeper's LP position into USDC: residual tokens out, then winning tokens -> USDC.

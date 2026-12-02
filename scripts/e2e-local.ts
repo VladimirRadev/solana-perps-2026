@@ -13,7 +13,7 @@ import { ComputeBudgetProgram, Connection, Keypair, LAMPORTS_PER_SOL, SystemProg
 import type { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import bs58 from "bs58";
-import { FALLBACK_DELAY_SECS, PM_AMM_ID, USDC_MINT, authorityPda, createMarketIx, fallbackIx, fetchRecords, marketIdFor, recordPda, resolveIx, strikeUnits, decodeRecord } from "../shared/strike.ts";
+import { FALLBACK_DELAY_SECS, PM_AMM_ID, USDC_MINT, authorityPda, createMarketIx, fallbackIx, fetchRecords, randomMarketId, recordPda, resolveIx, strikeUnits, decodeRecord } from "../shared/strike.ts";
 import { fairYesProb, seedBps } from "../shared/pricing.ts";
 
 const require = createRequire(import.meta.url);
@@ -75,7 +75,7 @@ const markets = [];
 for (const [k, end] of [[SPOT - 0.5, END], [SPOT + 0.5, END], [SPOT, END_B]]) {
   const strike = strikeUnits(k);
   const bps = seedBps(fairYesProb(SPOT, k, 0.65, end - now()));
-  const { ix, market } = createMarketIx({ creator: keeper.publicKey, marketId: marketIdFor(end, strike), endTs: end, strike, seedBps: bps });
+  const { ix, market } = createMarketIx({ creator: keeper.publicKey, marketId: randomMarketId(), endTs: end, strike, seedBps: bps });
   if (markets.length === 0) {
     // griefing attempt: send lamports to the record address first (it is predictable); creation must still work
     await send([SystemProgram.transfer({ fromPubkey: trader.publicKey, toPubkey: recordPda(market), lamports: 1_000_000 })], trader);

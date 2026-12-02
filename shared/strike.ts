@@ -37,16 +37,9 @@ export const noMintPda = (m: PublicKey) => pda([seed("no_mint"), m.toBuffer()], 
 export const vaultPda = (m: PublicKey) => pda([seed("vault"), m.toBuffer()], PM_AMM_ID);
 export const metadataPda = (mint: PublicKey) => pda([seed("metadata"), METAPLEX_ID.toBuffer(), mint.toBuffer()], METAPLEX_ID);
 
-/** Deterministic pm-AMM market id for (expiry, strike): FNV-1a 64, kept below 2^52 so JS numbers hold it exactly.
- * `n` > 0 gives the n-th alternative, used when someone else already took the id (pm-AMM ids are first come). */
-export function marketIdFor(endTs: number, strike: bigint, n = 0): bigint {
-  let h = 0xcbf29ce484222325n;
-  for (const c of Buffer.from(`strike-v1:${endTs}:${strike}${n ? `:${n}` : ""}`)) {
-    h ^= BigInt(c);
-    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
-  }
-  return h & ((1n << 52n) - 1n);
-}
+/** A random 64-bit pm-AMM market id. pm-AMM ids are first come, first served, so a predictable id could be taken
+ * in advance; the keeper finds its markets again through its own on-chain records, not through the id. */
+export const randomMarketId = (): bigint => crypto.getRandomValues(new BigUint64Array(1))[0];
 
 /** USD (number) -> on-chain strike units (1e-8 USD), rounded to whole cents. */
 export const strikeUnits = (usd: number): bigint => BigInt(Math.round(usd * 100)) * CENT;

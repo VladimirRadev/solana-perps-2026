@@ -3,19 +3,19 @@ import assert from "node:assert/strict";
 import { Buffer } from "buffer";
 import { PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
-import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapStats, pushUpdateFromTx, findPushUpdate, evidenceMatches, SOL_USD_PUSH, PM_AMM_ID } from "./strike.ts";
+import { randomMarketId, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapStats, pushUpdateFromTx, findPushUpdate, evidenceMatches, SOL_USD_PUSH, PM_AMM_ID } from "./strike.ts";
 import { readFileSync } from "node:fs";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import type { Connection } from "@solana/web3.js";
 
-test("market ids are deterministic and below 2^52", () => {
-  const a = marketIdFor(1796133600, 7_350_000_000n);
-  assert.equal(a, marketIdFor(1796133600, 7_350_000_000n));
-  assert.notEqual(a, marketIdFor(1796133600, 7_360_000_000n));
-  assert.ok(a < 1n << 52n);
-  assert.equal(a, 4454424127020466n); // unchanged by the suffix option: existing markets keep their ids
-  const b = marketIdFor(1796133600, 7_350_000_000n, 1); // retry id when someone took the first one
-  assert.ok(b !== a && b !== marketIdFor(1796133600, 7_350_000_000n, 2) && b < 1n << 52n);
+test("market ids are random u64s, so nobody can take them in advance", () => {
+  const ids = Array.from({ length: 1000 }, randomMarketId);
+  assert.equal(new Set(ids).size, 1000);
+  assert.ok(ids.every((x) => x >= 0n && x < 1n << 64n));
+  assert.ok(ids.some((x) => x >= 1n << 53n)); // the full 64-bit range, beyond JS number precision
+  const { ix, market } = createMarketIx({ creator: PublicKey.default, marketId: (1n << 64n) - 1n, endTs: 1796133600, strike: 7_350_000_000n, seedBps: 5000 });
+  assert.equal(ix.data.readBigUInt64LE(1), (1n << 64n) - 1n);
+  assert.ok(market.equals(pmMarketPda((1n << 64n) - 1n)));
 });
 
 test("strike units are whole cents", () => {

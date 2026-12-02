@@ -110,7 +110,7 @@ oracle window (from 15 min after expiry), and once an hour tops up its mUSDC fro
 published after expiry is on chain. Every 10 s it answers gas requests. Its state (volatility samples, done lists, event log) is in `keeper/state/`. It is restart-safe: before
 opening a strike it checks its own on-chain records for that (expiry, strike), so a restart never opens a duplicate,
 and a strike whose creation failed is retried on the next tick. Other people's markets at the same expiry do not
-block the ladder, and if someone took the predictable pm-AMM market id first, the keeper uses the next one.
+block the ladder, and market ids are random 64-bit numbers, so nobody can take one in advance.
 
 `npm run keeper:forever` wraps it in a restart loop that logs to `keeper/state/keeper.log`; start it detached with
 `setsid nohup scripts/keeper-forever.sh >/dev/null 2>&1 &` (or in `tmux`, or as a systemd user unit). Settings are
