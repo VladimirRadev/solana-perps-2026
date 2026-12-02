@@ -194,22 +194,29 @@ fn create_market(program_id: &Pubkey, accounts: &[AccountInfo], args: &[u8]) -> 
         &[&[AUTHORITY_SEED, &[auth_bump]]],
     )?;
 
-    // 2) Our record PDA, paid by the creator.
-    // shortcut: create_account fails if someone pre-funded this PDA; the keeper then uses another market_id.
+    // 2) Our record PDA, paid by the creator. Its address is predictable, so someone may have sent lamports there
+    //    first; create_account would then fail, so a funded address is topped up, allocated and assigned instead.
     let lamports = Rent::get()?.minimum_balance(RECORD_LEN);
-    let mut create = vec![0u8; 52];
-    create[4..12].copy_from_slice(&lamports.to_le_bytes());
-    create[12..20].copy_from_slice(&(RECORD_LEN as u64).to_le_bytes());
-    create[20..52].copy_from_slice(program_id.as_ref());
-    invoke_signed(
-        &Instruction {
-            program_id: SYSTEM_PROGRAM_ID,
-            accounts: vec![AccountMeta::new(*creator.key, true), AccountMeta::new(*record.key, true)],
-            data: create,
-        },
-        &[creator.clone(), record.clone(), system_program.clone()],
-        &[&[RECORD_SEED, market.key.as_ref(), &[record_bump]]],
-    )?;
+    let record_seeds: &[&[u8]] = &[RECORD_SEED, market.key.as_ref(), &[record_bump]];
+    let sys = |data: Vec<u8>, metas: Vec<AccountMeta>| {
+        let ix = Instruction { program_id: SYSTEM_PROGRAM_ID, accounts: metas, data };
+        invoke_signed(&ix, &[creator.clone(), record.clone(), system_program.clone()], &[record_seeds])
+    };
+    if record.lamports() == 0 {
+        // SystemInstruction::CreateAccount { lamports, space, owner }
+        let metas = vec![AccountMeta::new(*creator.key, true), AccountMeta::new(*record.key, true)];
+        sys([&0u32.to_le_bytes()[..], &lamports.to_le_bytes(), &(RECORD_LEN as u64).to_le_bytes(), program_id.as_ref()].concat(), metas)?;
+    } else {
+        let top_up = lamports.saturating_sub(record.lamports());
+        if top_up > 0 {
+            // SystemInstruction::Transfer { lamports }
+            let metas = vec![AccountMeta::new(*creator.key, true), AccountMeta::new(*record.key, false)];
+            sys([&2u32.to_le_bytes()[..], &top_up.to_le_bytes()].concat(), metas)?;
+        }
+        // SystemInstruction::Allocate { space }, then Assign { owner }, both signed by the record PDA
+        sys([&8u32.to_le_bytes()[..], &(RECORD_LEN as u64).to_le_bytes()].concat(), vec![AccountMeta::new(*record.key, true)])?;
+        sys([&1u32.to_le_bytes()[..], program_id.as_ref()].concat(), vec![AccountMeta::new(*record.key, true)])?;
+    }
     let r = Record {
         bump: record_bump,
         status: STATUS_OPEN,

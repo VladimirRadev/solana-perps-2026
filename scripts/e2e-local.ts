@@ -68,6 +68,11 @@ for (const k of [SPOT - 0.5, SPOT + 0.5]) {
   const strike = strikeUnits(k);
   const bps = seedBps(fairYesProb(SPOT, k, 0.65, END - now()));
   const { ix, market } = createMarketIx({ creator: keeper.publicKey, marketId: marketIdFor(END, strike), endTs: END, strike, seedBps: bps });
+  if (markets.length === 0) {
+    // griefing attempt: send lamports to the record address first (it is predictable); creation must still work
+    await send([SystemProgram.transfer({ fromPubkey: trader.publicKey, toPubkey: recordPda(market), lamports: 1_000_000 })], trader);
+    console.log("  pre-funded the record address", recordPda(market).toBase58().slice(0, 6), "with 0.001 SOL");
+  }
   const solBefore = await conn.getBalance(keeper.publicKey);
   const sig = await send([
     SystemProgram.transfer({ fromPubkey: keeper.publicKey, toPubkey: authority, lamports: 0.05 * LAMPORTS_PER_SOL }),

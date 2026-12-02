@@ -3,6 +3,7 @@ import { ComputeBudgetProgram, Connection, PublicKey } from "@solana/web3.js";
 import { PmAmmClient } from "@pm-amm/sdk";
 import type { MarketAccount, SwapDirection } from "@pm-amm/sdk";
 import {
+  KEEPER,
   PM_AMM_ID,
   SOL_USD_PUSH,
   TOKEN_PROGRAM_ID,
@@ -37,7 +38,7 @@ let recCache: { at: number; recs: StrikeRecord[] } = { at: 0, recs: [] };
 export async function loadBoard(): Promise<Board> {
   const now = Date.now() / 1000;
   const expiryPassed = recCache.recs.some((r) => r.status === 0 && r.endTs <= now && now <= r.endTs + WINDOW_SECS + 60);
-  if (now - recCache.at > 30 || expiryPassed) recCache = { at: now, recs: await fetchRecords(conn) };
+  if (now - recCache.at > 30 || expiryPassed) recCache = { at: now, recs: await fetchRecords(conn, KEEPER) };
   const recs = recCache.recs;
   // pm-AMM accounts only for markets that are open or settled in the last 6 hours (history uses the records)
   const live = recs.filter((r) => r.status === 0 || now - r.resolvedTs < 6 * 3600);

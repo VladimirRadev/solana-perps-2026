@@ -53,3 +53,10 @@ export const gasAllowed = (log: Grant[], to: string, now: number, perHour: numbe
 /** Grants per day the budget allows: `share` of the keeper's spare SOL, spread evenly over the days until UNTIL. */
 export const gasDailyCap = (spareSol: number, gasSol: number, daysLeft: number, share: number) =>
   Math.max(0, Math.floor((Math.max(0, spareSol) * share) / Math.max(1, daysLeft) / gasSol));
+
+/** Strikes to open now at one expiry: the ladder's strikes that our own records lack, but never more markets in
+ * total than the ladder has (spot may have moved since the first ones were opened). Others' markets block nothing. */
+export function missingStrikes(records: StrikeRecord[], keeper: PublicKey, endTs: number, ladder: bigint[]) {
+  const have = records.filter((r) => r.endTs === endTs && r.creator.equals(keeper)).map((r) => r.strike);
+  return ladder.filter((k) => !have.includes(k)).slice(0, Math.max(0, ladder.length - have.length));
+}

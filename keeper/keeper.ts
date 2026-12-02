@@ -30,20 +30,24 @@ import {
   authorityPda,
   createMarketIx,
   decodePyth,
+  decodeRecord,
   fallbackIx,
   fetchRecords,
   findPushUpdate,
   marketIdFor,
   noMintPda,
+  pmMarketPda,
+  recordPda,
   resolveIx,
   strikeLabel,
   strikeUnits,
   timeLabel,
+  usd,
   yesMintPda,
 } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
 import { fairYesProb, ladderStrikes, pace, realizedVol, seedBps } from "../shared/pricing.ts";
-import { dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap } from "./logic.ts";
+import { dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap, missingStrikes } from "./logic.ts";
 import type { Grant } from "./logic.ts";
 import type { Sample } from "../shared/pricing.ts";
 
@@ -202,18 +206,18 @@ async function createDue(records: StrikeRecord[], spot: number, now: number) {
   const horizon = Math.max(CONFIG.horizon, Math.min(plan.stride, 24)); // keep one market open between paced expiries
   const first = Math.ceil((now + MIN_LEAD_SECS) / CONFIG.cadenceSecs) * CONFIG.cadenceSecs;
   for (let endTs = first; endTs <= now + horizon * CONFIG.cadenceSecs; endTs += CONFIG.cadenceSecs) {
-    if (records.some((r) => r.endTs === endTs) || Math.round(endTs / CONFIG.cadenceSecs) % plan.stride !== 0) continue;
+    if (Math.round(endTs / CONFIG.cadenceSecs) % plan.stride !== 0) continue;
     const tau = endTs - now;
-    for (const k of ladderStrikes(spot, sigma, tau, plan.strikes === CONFIG.offsets.length ? CONFIG.offsets : [0], CONFIG.stepUsd)) {
+    const ladder = ladderStrikes(spot, sigma, tau, plan.strikes === CONFIG.offsets.length ? CONFIG.offsets : [0], CONFIG.stepUsd).map(strikeUnits);
+    for (const strike of missingStrikes(records, keeper.publicKey, endTs, ladder)) {
       const sol = (await conn.getBalance(keeper.publicKey)) / LAMPORTS_PER_SOL;
       if (sol < CONFIG.minSolForCreate) {
         log(`not creating: keeper has ${sol.toFixed(3)} SOL (< ${CONFIG.minSolForCreate}); fund ${keeper.publicKey.toBase58()}`);
         return;
       }
-      const strike = strikeUnits(k);
-      const prob = fairYesProb(spot, k, sigma, tau);
-      const bps = seedBps(prob);
-      const marketId = marketIdFor(endTs, strike);
+      const marketId = await freeMarketId(endTs, strike);
+      if (marketId === null) continue;
+      const bps = seedBps(fairYesProb(spot, usd(strike), sigma, tau));
       const { ix, market } = createMarketIx({ creator: keeper.publicKey, marketId, endTs, strike, seedBps: bps });
       const topUp = CONFIG.pmRentLamports - (await conn.getBalance(authority));
       const ixs = [
@@ -227,10 +231,27 @@ async function createDue(records: StrikeRecord[], spot: number, now: number) {
         event({ kind: "create", market: market.toBase58(), marketId: marketId.toString(), strike: strike.toString(), endTs, seedBps: bps, sigma, spot, sig });
         lastRecordsAt = 0; // re-read records next tick, so this expiry is not attempted again
       } catch (e) {
-        log(`create failed ${strikeLabel(strike)} @ ${timeLabel(endTs)}:`, (e as Error).message.split("\n")[0]);
+        log(`create failed ${strikeLabel(strike)} @ ${timeLabel(endTs)} (retried next tick):`, (e as Error).message.split("\n")[0]);
+        lastRecordsAt = 0; // it may have landed after all: re-read records before the retry
       }
     }
   }
+}
+
+/**
+ * pm-AMM market ids are first come, first served, and ours are predictable, so someone could take one first. Use the
+ * first id whose market does not exist yet; null if the market is already ours (records not re-read yet).
+ */
+async function freeMarketId(endTs: number, strike: bigint): Promise<bigint | null> {
+  for (let n = 0; n < 5; n++) {
+    const id = marketIdFor(endTs, strike, n);
+    const market = pmMarketPda(id);
+    const [m, rec] = await conn.getMultipleAccountsInfo([market, recordPda(market)]);
+    if (!m || !m.owner.equals(PM_AMM_ID)) return id; // free (lamports someone sent there do not block pm-AMM init)
+    if (rec && decodeRecord(recordPda(market), Buffer.from(rec.data))?.creator.equals(keeper.publicKey)) return null;
+    log(`market id ${id} for ${strikeLabel(strike)} @ ${timeLabel(endTs)} is taken by someone else; trying the next one`);
+  }
+  return null;
 }
 
 /** After resolution, turn the keeper's LP position into USDC: residual tokens out, then winning tokens -> USDC.
@@ -368,7 +389,7 @@ async function tick() {
     recordSample(p.publishTime, p.price);
     const anyDue = records.some((r) => r.status === 0 && r.endTs <= now && now <= r.endTs + WINDOW_SECS + 60);
     if (now - lastRecordsAt > 30 || anyDue) {
-      records = await fetchRecords(conn);
+      records = await fetchRecords(conn, keeper.publicKey);
       lastRecordsAt = now;
     }
     warnMissed(now);

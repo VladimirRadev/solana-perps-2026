@@ -6,6 +6,9 @@ import { PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY, TransactionInstruction } 
 import type { Connection } from "@solana/web3.js";
 
 export const STRIKE_PROGRAM_ID = new PublicKey("B44oiLnJpiY5B6V1H7WTY2vKtYnYZZYhvfbh6GEFTckc");
+/** The Strike keeper. Anyone can create Strike markets; the app lists only the keeper's, so nobody can fill the
+ * board with odd strikes or expiries. Others' markets still settle permissionlessly through the program. */
+export const KEEPER = new PublicKey("7sFYtdtvdurK2C4DxN92FxLdURC3T9vyit1rSvegazpE");
 export const PM_AMM_ID = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 export const USDC_MINT = new PublicKey("3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ");
 export const SOL_USD_PUSH = new PublicKey("7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE");
@@ -33,10 +36,11 @@ export const noMintPda = (m: PublicKey) => pda([seed("no_mint"), m.toBuffer()], 
 export const vaultPda = (m: PublicKey) => pda([seed("vault"), m.toBuffer()], PM_AMM_ID);
 export const metadataPda = (mint: PublicKey) => pda([seed("metadata"), METAPLEX_ID.toBuffer(), mint.toBuffer()], METAPLEX_ID);
 
-/** Deterministic pm-AMM market id for (expiry, strike): FNV-1a 64, kept below 2^52 so JS numbers hold it exactly. */
-export function marketIdFor(endTs: number, strike: bigint): bigint {
+/** Deterministic pm-AMM market id for (expiry, strike): FNV-1a 64, kept below 2^52 so JS numbers hold it exactly.
+ * `n` > 0 gives the n-th alternative, used when someone else already took the id (pm-AMM ids are first come). */
+export function marketIdFor(endTs: number, strike: bigint, n = 0): bigint {
   let h = 0xcbf29ce484222325n;
-  for (const c of Buffer.from(`strike-v1:${endTs}:${strike}`)) {
+  for (const c of Buffer.from(`strike-v1:${endTs}:${strike}${n ? `:${n}` : ""}`)) {
     h ^= BigInt(c);
     h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
   }
@@ -164,8 +168,10 @@ export function decodeRecord(address: PublicKey, d: Buffer): StrikeRecord | null
   };
 }
 
-export async function fetchRecords(conn: Connection): Promise<StrikeRecord[]> {
-  const accs = await conn.getProgramAccounts(STRIKE_PROGRAM_ID, { filters: [{ dataSize: RECORD_LEN }] });
+/** All Strike records, or only those of one creator (filtered by the RPC node: creator is at byte 48). */
+export async function fetchRecords(conn: Connection, creator?: PublicKey): Promise<StrikeRecord[]> {
+  const filters = [{ dataSize: RECORD_LEN }, ...(creator ? [{ memcmp: { offset: 48, bytes: creator.toBase58() } }] : [])];
+  const accs = await conn.getProgramAccounts(STRIKE_PROGRAM_ID, { filters });
   return accs
     .map((a) => decodeRecord(a.pubkey, Buffer.from(a.account.data)))
     .filter((r): r is StrikeRecord => r !== null)

@@ -45,6 +45,9 @@ loss without an options desk.
 Creating a market is permissionless too: any wallet can call the Strike program's `CreateMarket` with an expiry
 (whole minute, 5 minutes to 30 days ahead), a strike (whole cents) and a seed (1–99%). The program builds the market
 name on chain from the strike and expiry, so a market can never be labelled differently from how it settles.
+The app lists only the keeper's markets (filtered by the creator field of the record), so nobody can fill the board
+with odd strikes; anyone's market still settles from Pyth the same way. Sending lamports to a market's predictable
+record address first does not block creation: the program then tops it up, allocates and assigns it.
 
 ```
  keeper (Node) ── create ladder ──▶ Strike program ──CPI(PDA signs)──▶ pm-AMM initialize_market
@@ -102,8 +105,10 @@ npm run keeper                   # the keeper (see below)
 `npm run keeper` is one process. Every 5 s it reads the Pyth account and then, in order: settles every expired
 market as soon as a price in the window is on chain, opens the strike ladder for any upcoming expiry that has none,
 collects its liquidity from settled markets, answers gas requests, and once an hour tops up its mUSDC from the pm-AMM
-faucet. Its state (volatility samples, done lists, event log) is in `keeper/state/`. It is restart-safe: market ids
-are derived from (expiry, strike), so a restart never opens a duplicate.
+faucet. Its state (volatility samples, done lists, event log) is in `keeper/state/`. It is restart-safe: before
+opening a strike it checks its own on-chain records for that (expiry, strike), so a restart never opens a duplicate,
+and a strike whose creation failed is retried on the next tick. Other people's markets at the same expiry do not
+block the ladder, and if someone took the predictable pm-AMM market id first, the keeper uses the next one.
 
 `npm run keeper:forever` wraps it in a restart loop that logs to `keeper/state/keeper.log`; start it detached with
 `setsid nohup scripts/keeper-forever.sh >/dev/null 2>&1 &` (or in `tmux`, or as a systemd user unit). Settings are

@@ -2,11 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 import type { StrikeRecord } from "../shared/strike.ts";
-import { dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap } from "./logic.ts";
+import { dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap, missingStrikes } from "./logic.ts";
 
 const me = Keypair.generate().publicKey;
 const other = Keypair.generate().publicKey;
-const rec = (endTs: number, creator = me, status = 0) => ({ endTs, creator, status, strike: 1n }) as unknown as StrikeRecord;
+const rec = (endTs: number, creator = me, status = 0, strike = 1n) => ({ endTs, creator, status, strike }) as unknown as StrikeRecord;
 
 test("resolve timing: poll fast from 5 s before an own expiry until its 60 s window closes", () => {
   const rs = [rec(1000)];
@@ -62,4 +62,14 @@ test("gas daily cap comes from the SOL budget: a share of the spare SOL spread o
   assert.equal(gasDailyCap(10, 0.05, 0.5, 0.5), 100); // under a day left: the whole share today
   assert.equal(gasDailyCap(0.04, 0.05, 10, 0.5), 0);
   assert.equal(gasDailyCap(-1, 0.05, 10, 0.5), 0);
+});
+
+test("ladder: only our own records count per (expiry, strike), and missing strikes are retried up to the plan", () => {
+  const ladder = [10n, 20n, 30n];
+  assert.deepEqual(missingStrikes([rec(1000, other, 0, 20n)], me, 1000, ladder), ladder); // someone else's market blocks nothing
+  assert.deepEqual(missingStrikes([rec(1000, me, 0, 20n)], me, 1000, ladder), [10n, 30n]); // one failed create is retried
+  assert.deepEqual(missingStrikes([rec(1000, me, 0, 10n), rec(2000, me, 0, 20n)], me, 1000, ladder), [20n, 30n]);
+  // spot moved since the first strikes were opened: fill up to the planned count, never more
+  assert.deepEqual(missingStrikes([rec(1000, me, 0, 11n), rec(1000, me, 0, 21n)], me, 1000, ladder), [10n]);
+  assert.deepEqual(missingStrikes([rec(1000, me, 1, 11n), rec(1000, me, 0, 21n), rec(1000, me, 0, 31n)], me, 1000, ladder), []);
 });

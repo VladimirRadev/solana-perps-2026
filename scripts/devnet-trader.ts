@@ -41,7 +41,7 @@ if ((await conn.getBalance(trader.publicKey)) < 0.015 * LAMPORTS_PER_SOL) {
   note({ kind: "gas", to: trader.publicKey.toBase58(), sig: await sendAndConfirmTransaction(conn, tx, [keeper], { commitment: "confirmed" }) });
 }
 
-const open = (await fetchRecords(conn)).filter((r) => r.status === 0 && r.endTs > now() + 120);
+const open = (await fetchRecords(conn, keeper.publicKey)).filter((r) => r.status === 0 && r.endTs > now() + 120);
 if (!open.length) throw new Error("no Strike market open for more than 2 minutes; is the keeper running?");
 const r = open[0];
 console.log(`trading SOL above ${strikeLabel(r.strike)} at ${timeLabel(r.endTs)} market=${r.market.toBase58()}`);

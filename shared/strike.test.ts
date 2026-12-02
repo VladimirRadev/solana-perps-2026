@@ -10,6 +10,9 @@ test("market ids are deterministic and below 2^52", () => {
   assert.equal(a, marketIdFor(1796133600, 7_350_000_000n));
   assert.notEqual(a, marketIdFor(1796133600, 7_360_000_000n));
   assert.ok(a < 1n << 52n);
+  assert.equal(a, 4454424127020466n); // unchanged by the suffix option: existing markets keep their ids
+  const b = marketIdFor(1796133600, 7_350_000_000n, 1); // retry id when someone took the first one
+  assert.ok(b !== a && b !== marketIdFor(1796133600, 7_350_000_000n, 2) && b < 1n << 52n);
 });
 
 test("strike units are whole cents", () => {
