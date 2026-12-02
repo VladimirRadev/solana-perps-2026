@@ -98,6 +98,13 @@ const saveGas = () => (writeFileSync(gasFile + ".tmp", JSON.stringify(gasState))
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(0, 19) + "Z", ...a);
 const event = (e: Record<string, unknown>) => appendFileSync(eventsFile, JSON.stringify({ at: new Date().toISOString(), ...e }) + "\n");
 
+/** One-line error: the message, plus the program log line that says why (a failed simulation's message alone does not). */
+const why = (e: unknown) => {
+  const logs: string[] = (e as { logs?: string[] }).logs ?? [];
+  const hit = [...logs].reverse().find((l) => /insufficient|already in use|Error|failed:/.test(l));
+  return String((e as Error).message).split("\n")[0] + (hit ? ` [${hit}]` : "");
+};
+
 async function send(ixs: TransactionInstruction[], cu = 1_400_000): Promise<string> {
   const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: cu }), ...ixs);
   return sendAndConfirmTransaction(conn, tx, [keeper], { commitment: "confirmed" });
@@ -137,12 +144,12 @@ async function resolveLoop() {
           event({ kind: "resolve", market: r.market.toBase58(), strike: r.strike.toString(), endTs: r.endTs, sig });
         }
       } catch (e) {
-        log(`resolve failed (${batch.length} markets, retry in 2 s):`, (e as Error).message.split("\n")[0]);
+        log(`resolve failed (${batch.length} markets, retry in 2 s):`, why(e));
       }
       lastRecordsAt = 0;
     }
   } catch (e) {
-    log("resolve loop error:", (e as Error).message.split("\n")[0]);
+    log("resolve loop error:", why(e));
   } finally {
     resolving = false;
   }
@@ -187,7 +194,7 @@ async function manualDue(now: number) {
       }
     }
   } catch (e) {
-    log("manual settlement error (retry in 5 min):", (e as Error).message.split("\n")[0]);
+    log("manual settlement error (retry in 5 min):", why(e));
   } finally {
     manualBusy = false;
     lastRecordsAt = 0;
@@ -230,7 +237,7 @@ async function createDue(records: StrikeRecord[], spot: number, now: number) {
         event({ kind: "create", market: market.toBase58(), marketId: marketId.toString(), strike: strike.toString(), endTs, seedBps: bps, sigma, spot, sig });
         lastRecordsAt = 0; // re-read records next tick, so this expiry is not attempted again
       } catch (e) {
-        log(`create failed ${strikeLabel(strike)} @ ${timeLabel(endTs)} (retried next tick):`, (e as Error).message.split("\n")[0]);
+        log(`create failed ${strikeLabel(strike)} @ ${timeLabel(endTs)} (retried next tick):`, why(e));
         lastRecordsAt = 0; // it may have landed after all: re-read records before the retry
       }
     }
@@ -268,11 +275,11 @@ async function collect(records: StrikeRecord[]) {
       log(`collected LP from ${key} sig=${sig}`);
       event({ kind: "collect", step: "claim_winnings", market: key, sig });
       collected.add(key);
-      await closeOutcomeAccounts(r).catch((e) => log(`close token accounts ${key} failed:`, (e as Error).message.split("\n")[0]));
+      await closeOutcomeAccounts(r).catch((e) => log(`close token accounts ${key} failed:`, why(e)));
     } catch (e) {
       const n = (collectTries.get(key) ?? 0) + 1;
       collectTries.set(key, n);
-      log(`collect ${key} failed (try ${n}):`, (e as Error).message.split("\n")[0]);
+      log(`collect ${key} failed (try ${n}):`, why(e));
       if (n >= 3) collected.add(key); // give up after 3 tries; the position can still be claimed by hand
     }
     writeFileSync(doneFile, JSON.stringify([...collected]));
@@ -325,13 +332,13 @@ async function gasLoop() {
         log(`gas ${CONFIG.gasLamports / LAMPORTS_PER_SOL} SOL -> ${to} sig=${sig}`);
         event({ kind: "gas", to, sig });
       } catch (e) {
-        log("gas failed:", (e as Error).message.split("\n")[0]);
+        log("gas failed:", why(e));
       }
     }
     gasState.since = lastId;
     saveGas();
   } catch (e) {
-    log("gas station error:", (e as Error).message.split("\n")[0]);
+    log("gas station error:", why(e));
   } finally {
     gasBusy = false;
   }
@@ -389,13 +396,13 @@ async function tick() {
     await collect(records);
     if (CONFIG.rpc.includes("devnet")) await faucetTopUp(now).catch((e) => log("faucet error:", (e as Error).message));
   } catch (e) {
-    log("tick error:", (e as Error).message.split("\n")[0]);
+    log("tick error:", why(e));
   } finally {
     busy = false;
   }
 }
 
-await setup().catch((e) => log("setup failed (fund the keeper with devnet SOL), continuing:", (e as Error).message.split("\n")[0]));
+await setup().catch((e) => log("setup failed (fund the keeper with devnet SOL), continuing:", why(e)));
 await tick();
 setInterval(tick, CONFIG.tickMs);
 setInterval(resolveLoop, 2000);
