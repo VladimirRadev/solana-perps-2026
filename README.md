@@ -102,10 +102,11 @@ npm run keeper                   # the keeper (see below)
 
 ### The keeper
 
-`npm run keeper` is one process. Every 5 s it reads the Pyth account and then, in order: settles every expired
-market as soon as a price in the window is on chain, opens the strike ladder for any upcoming expiry that has none,
-collects its liquidity from settled markets, answers gas requests, and once an hour tops up its mUSDC from the pm-AMM
-faucet. Its state (volatility samples, done lists, event log) is in `keeper/state/`. It is restart-safe: before
+`npm run keeper` is one process with three timers. Every 5 s it reads the Pyth account, opens the strike ladder for
+upcoming expiries, collects its liquidity from settled markets, settles by hand any of its markets that missed the
+oracle window (from 15 min after expiry), and once an hour tops up its mUSDC from the pm-AMM faucet. Every 2 s, from
+5 s before one of its expiries until the 60 s window closes, it reads the Pyth account and settles as soon as a price
+published after expiry is on chain. Every 10 s it answers gas requests. Its state (volatility samples, done lists, event log) is in `keeper/state/`. It is restart-safe: before
 opening a strike it checks its own on-chain records for that (expiry, strike), so a restart never opens a duplicate,
 and a strike whose creation failed is retried on the next tick. Other people's markets at the same expiry do not
 block the ladder, and if someone took the predictable pm-AMM market id first, the keeper uses the next one.
