@@ -55,6 +55,11 @@ test("hedge plan is sized with the pool's quote, fee and price impact included",
   assert.ok(hi.cost > h.cost && hi.payoutIfHit - hi.cost >= 30 - 1e-6);
   // a pool that can never pay out enough
   assert.equal(hedgePlan({ side: "long", sizeSol: 10, entry: 75, strike: 72, quote: (u) => Math.min(u / 0.2, 20) })!.tooThin, true);
+  // sized for the worst fill the swap accepts (1.5% slippage): that fill must still cover the loss
+  const worst = hedgePlan({ side: "long", sizeSol: 10, entry: 75, strike: 72, quote: flat, slippageBps: 150 })!;
+  near(worst.payoutIfHit, flat(worst.cost) * 0.985, 1e-9);
+  near(worst.payoutIfHit - worst.cost, 30, 1e-6);
+  assert.ok(worst.cost > h.cost);
   assert.equal(hedgePlan({ side: "short", sizeSol: 1, entry: 75, strike: 72, quote: flat }), null);
   assert.equal(hedgePlan({ side: "short", sizeSol: 2, entry: 70, strike: 72, quote: flat })!.buy, "YES");
 });

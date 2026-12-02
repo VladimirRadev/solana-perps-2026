@@ -78,12 +78,14 @@ export async function loadPositions(owner: PublicKey, recs: StrikeRecord[]): Pro
   return { positions, usdc, sol: lamports / 1e9 };
 }
 
+export const SLIPPAGE_BPS = 150;
+
 /** Buy or sell with an exact quote and 1.5% slippage (the kit's quote reproduces the program's math). */
 export async function swap(client: PmAmmClient, market: PublicKey, dir: SwapDirection, amountRaw: number) {
   const m = await client.fetchMarket(market);
   if (!m) throw new Error("market not found");
   const q = quoteSwap(m, dir, amountRaw);
-  const sig: string = await client.send.swap(market, dir, amountRaw, minOutput(q, 150));
+  const sig: string = await client.send.swap(market, dir, amountRaw, minOutput(q, SLIPPAGE_BPS));
   return { sig, out: q.out / 1e6 };
 }
 

@@ -51,14 +51,16 @@ export function ladderStrikes(spot: number, sigmaAnnual: number, tauSecs: number
  * "Hedge my perp": a binary share pays 1 mUSDC if the price ends on the losing side of `strike`.
  * Long perp -> buy NO on "SOL above K" (pays if S_T <= K); short perp -> buy YES (pays if S_T > K).
  * `quote(usdc)` is the number of shares the pool gives for that much mUSDC (the pm-AMM quote: fee and price impact
- * included). The plan is the smallest spend whose payout minus that spend covers the perp loss at the strike.
+ * included). The plan is the smallest spend whose payout minus that spend covers the perp loss at the strike, counting
+ * only the worst fill the swap accepts (`slippageBps` below the quote), so any fill that executes covers it.
  * tooThin: the pool cannot pay that much net at any size (payout minus spend is checked up to 100,000 mUSDC).
  */
-export function hedgePlan(p: { side: "long" | "short"; sizeSol: number; entry: number; strike: number; quote: (usdc: number) => number }) {
+export function hedgePlan(p: { side: "long" | "short"; sizeSol: number; entry: number; strike: number; quote: (usdc: number) => number; slippageBps?: number }) {
   const lossAtStrike = p.side === "long" ? (p.entry - p.strike) * p.sizeSol : (p.strike - p.entry) * p.sizeSol;
   if (!(lossAtStrike > 0)) return null;
   const buy: "NO" | "YES" = p.side === "long" ? "NO" : "YES";
-  const covers = (usdc: number) => p.quote(usdc) - usdc >= lossAtStrike;
+  const fill = (usdc: number) => (p.quote(usdc) * (10_000 - (p.slippageBps ?? 0))) / 10_000;
+  const covers = (usdc: number) => fill(usdc) - usdc >= lossAtStrike;
   // payout minus spend rises, peaks and falls as the price nears 1: scan up in 25% steps to the first spend that covers
   let hi = lossAtStrike / 100;
   while (!covers(hi)) if ((hi *= 1.25) > 100_000) return { buy, lossAtStrike, tokens: 0, cost: 0, payoutIfHit: 0, tooThin: true };
@@ -68,7 +70,7 @@ export function hedgePlan(p: { side: "long" | "short"; sizeSol: number; entry: n
     if (covers(mid)) hi = mid;
     else lo = mid;
   }
-  const tokens = p.quote(hi);
+  const tokens = fill(hi); // at least this many shares, or the swap fails
   return { buy, lossAtStrike, tokens, cost: hi, payoutIfHit: tokens, tooThin: false };
 }
 

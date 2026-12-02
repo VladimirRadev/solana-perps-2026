@@ -5,7 +5,7 @@ import type { PublicKey } from "@solana/web3.js";
 import { evidenceMatches, fetchTx, inWindow, strikeLabel, timeLabel, usd, STRIKE_PROGRAM_ID, PM_AMM_ID, SOL_USD_PUSH, USDC_MINT, authorityPda, WINDOW_SECS } from "../../shared/strike.ts";
 import type { StrikeRecord } from "../../shared/strike.ts";
 import { hedgePlan } from "../../shared/pricing.ts";
-import { FEE_ATA, RPC, closeEmpty, conn, errText, loadBoard, loadPositions, quote, settle, short, solscan, swap } from "./chain";
+import { FEE_ATA, RPC, SLIPPAGE_BPS, closeEmpty, conn, errText, loadBoard, loadPositions, quote, settle, short, solscan, swap } from "./chain";
 import type { Board, Position, Row } from "./chain";
 import { injectedWallets, useWallet } from "./wallet";
 import type { WalletApi } from "./wallet";
@@ -485,7 +485,7 @@ function HedgeView({ board, now, busy, onBuy }: { board: Board; now: number; bus
   const [pick, setPick] = useState<string>("");
   const row = sorted.find((r) => r.rec.market.toBase58() === pick) ?? sorted[0];
   const dir: SwapDirection = side === "long" ? "usdcToNo" : "usdcToYes";
-  const plan = row?.m ? hedgePlan({ side, sizeSol: size, entry, strike: usd(row.rec.strike), quote: (u) => quote(row.m!, dir, Math.floor(u * 1e6)).out / 1e6 }) : null;
+  const plan = row?.m ? hedgePlan({ side, sizeSol: size, entry, strike: usd(row.rec.strike), quote: (u) => quote(row.m!, dir, Math.floor(u * 1e6)).out / 1e6, slippageBps: SLIPPAGE_BPS }) : null;
   return (
     <section className="hedge">
       <h2>Hedge my perp</h2>
@@ -530,7 +530,7 @@ function HedgeView({ board, now, busy, onBuy }: { board: Board; now: number; bus
         <div className="plan">
           <p>
             If SOL ends {side === "long" ? "at or below" : "above"} <b>{strikeLabel(row.rec.strike)}</b> at {timeLabel(row.rec.endTs)}, your perp is down about <b>${plan.lossAtStrike.toFixed(2)}</b>.
-            Buy <b>{plan.tokens.toFixed(2)} {plan.buy === "NO" ? "LOWER" : "HIGHER"}</b> shares for <b>{plan.cost.toFixed(2)} mUSDC</b> (average {cents(plan.cost / plan.tokens)} each, the pool's exact quote with its fee and price impact): they pay {plan.payoutIfHit.toFixed(2)} mUSDC in that case, which covers the loss after the premium.
+            Buy at least <b>{plan.tokens.toFixed(2)} {plan.buy === "NO" ? "LOWER" : "HIGHER"}</b> shares for <b>{plan.cost.toFixed(2)} mUSDC</b> (the pool's exact quote with its fee and price impact, less the 1.5% slippage the swap allows): they pay at least {plan.payoutIfHit.toFixed(2)} mUSDC in that case, which covers the loss after the premium.
           </p>
           <button disabled={!!busy} className={plan.buy === "NO" ? "buy down" : "buy up"} onClick={() => onBuy(row, dir, plan.cost)}>
             Buy hedge · {plan.cost.toFixed(2)} mUSDC
