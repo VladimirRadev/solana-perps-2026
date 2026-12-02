@@ -74,7 +74,7 @@ directions, resolve, claim winnings, claim LP residuals) and adds what its autho
 
 ### Why Solana
 
-Hourly markets need cheap account creation (about 0.043 SOL of rent per market, measured), sub-second trades for
+Hourly markets need cheap account creation (about 0.029 SOL of rent and fees per market, measured on devnet), sub-second trades for
 a one-tap UX, and a price oracle that is itself an account other programs can read in the same transaction: the
 Pyth push feed is an on-chain account, so settlement is a pure on-chain check with no off-chain relay.
 

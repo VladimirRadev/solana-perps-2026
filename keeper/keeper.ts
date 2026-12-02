@@ -64,7 +64,7 @@ const CONFIG = {
   pmRentLamports: Number(env("PM_RENT_LAMPORTS", String(0.05 * LAMPORTS_PER_SOL))), // rent the PDA pays per market
   minSolForCreate: Number(env("MIN_SOL", "0.1")),
   // budget pacing: spread the SOL above MIN_SOL over the expiries left until UNTIL (end of judging, 15 Dec 23:00 Sofia)
-  costSol: Number(env("COST_SOL", "0.045")), // measured SOL per market, all costs included
+  costSol: Number(env("COST_SOL", "0.03")), // measured on devnet 2 Dec: 0.0288 SOL per market, all costs included
   untilTs: Date.parse(env("UNTIL", "2026-12-15T21:00:00Z")) / 1000,
   tickMs: Number(env("TICK_MS", "5000")),
   create: env("CREATE", "1") === "1",
