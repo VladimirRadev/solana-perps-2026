@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { Buffer } from "buffer";
 import { PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
-import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapFee } from "./strike.ts";
+import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapFee, pushUpdateFromTx, findPushUpdate } from "./strike.ts";
+import { readFileSync } from "node:fs";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import type { Connection } from "@solana/web3.js";
 
@@ -123,4 +124,27 @@ test("stats: a swap's creator fee is read from the fee account's balance change,
   assert.equal(swapFee(tx(theirs, "0", "100000"), fee, ours), null); // someone else's Strike market
   assert.equal(swapFee(tx(mine, "0", "100000", "Program log: Instruction: ClaimWinnings"), fee, ours), null);
   assert.equal(swapFee(null, fee, ours), null);
+});
+
+// Real devnet transactions on the SOL/USD push account around the 01:00 UTC expiry of 2 Dec 2026 (1796173200).
+const fixture = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/${n}.json`, import.meta.url), "utf8"));
+
+test("push update found in real transactions of both versions, only when the receiver verified and wrote it", () => {
+  const v0 = fixture("push-update-v0"); // version 0, block +19 s
+  assert.deepEqual(pushUpdateFromTx(v0), { price: 7_245_568_297n, conf: pushUpdateFromTx(v0)!.conf, publishTime: 1_796_173_215 });
+  const v1 = fixture("push-update-v1"); // version 1, block +31 s, seven feeds in one transaction
+  assert.equal(pushUpdateFromTx(v1)!.price, 7_245_540_126n);
+  assert.equal(pushUpdateFromTx(v1)!.publishTime, 1_796_173_230);
+  assert.equal(pushUpdateFromTx(fixture("push-read-v1")), null); // a program reading the price
+  // out of date: the push oracle returns without calling the receiver, so nothing was verified or written
+  assert.equal(pushUpdateFromTx({ ...v0, meta: { ...v0.meta, innerInstructions: [] } }), null);
+  assert.equal(pushUpdateFromTx({ ...v0, meta: { ...v0.meta, err: { InstructionError: [0, "x"] } } }), null);
+});
+
+test("push update search fails loudly when a transaction cannot be read", async () => {
+  const conn = {
+    rpcEndpoint: "http://127.0.0.1:9", // nothing listens here
+    getSignaturesForAddress: async () => [{ signature: fixture("push-update-v0").signature, blockTime: 1_796_173_219, err: null }],
+  } as unknown as Connection;
+  await assert.rejects(findPushUpdate(conn, 1_796_173_200));
 });

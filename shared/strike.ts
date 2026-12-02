@@ -208,6 +208,7 @@ export const timeLabel = (ts: number) => new Date(ts * 1000).toISOString().slice
 export const GAS_TOPIC = "strike-pm-amm-devnet-gas-k7q2";
 
 export const PUSH_ORACLE_ID = new PublicKey("pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT");
+export const PYTH_RECEIVER_ID = new PublicKey("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
 export const SOL_USD_FEED = "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d";
 const UPDATE_PRICE_FEED = Buffer.from([28, 9, 93, 150, 86, 153, 188, 115]);
 
@@ -230,10 +231,57 @@ export function decodePushUpdate(data: Uint8Array) {
   };
 }
 
+/** A getTransaction result in "json" encoding, any transaction version. */
+export type RpcTx = {
+  transaction: { message: { accountKeys: string[]; instructions: { programIdIndex: number; accounts: number[]; data: string }[] } };
+  meta: {
+    err: unknown;
+    loadedAddresses?: { writable: string[]; readonly: string[] } | null;
+    innerInstructions?: { index: number; instructions: { programIdIndex: number }[] }[] | null;
+  } | null;
+};
+
+/**
+ * The SOL/USD price a push-oracle transaction wrote to the canonical account, or null. Accepted only when the
+ * update instruction targets SOL_USD_PUSH, carries the SOL/USD feed, and called the Pyth receiver: the receiver
+ * verifies the Wormhole proof and writes the account. An out-of-date update succeeds without that call, writing
+ * nothing, so a stale or forged one is never accepted.
+ */
+export function pushUpdateFromTx(tx: RpcTx | null) {
+  if (!tx?.meta || tx.meta.err) return null;
+  const keys = [...tx.transaction.message.accountKeys, ...(tx.meta.loadedAddresses?.writable ?? []), ...(tx.meta.loadedAddresses?.readonly ?? [])];
+  for (const [i, ix] of tx.transaction.message.instructions.entries()) {
+    if (keys[ix.programIdIndex] !== PUSH_ORACLE_ID.toBase58() || !ix.accounts.some((a) => keys[a] === SOL_USD_PUSH.toBase58())) continue;
+    const u = decodePushUpdate(bs58.decode(ix.data));
+    const verified = tx.meta.innerInstructions?.some((g) => g.index === i && g.instructions.some((x) => keys[x.programIdIndex] === PYTH_RECEIVER_ID.toBase58()));
+    if (u && verified && u.feedId === SOL_USD_FEED && u.expo === -8) return { price: u.price, conf: u.conf, publishTime: u.publishTime };
+  }
+  return null;
+}
+
+/** getTransaction over raw JSON-RPC (web3.js 1.x rejects version-1 transactions). Waits out rate limits (HTTP 429,
+ * up to 6 tries); any other failure throws. */
+export async function fetchTx(endpoint: string, sig: string): Promise<RpcTx> {
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [sig, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }] }),
+    });
+    if (res.status === 429 && attempt < 6) {
+      await new Promise((r) => setTimeout(r, 2000 * attempt));
+      continue;
+    }
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || j.error || !j.result) throw new Error(`cannot read transaction ${sig}: ${j.error?.message ?? res.status}`);
+    return j.result;
+  }
+}
+
 /**
  * The first SOL/USD push update published at or after `endTs`, with its transaction signature: walks the push
- * account's history back to `endTs`, then forward. Most transactions there are other programs reading the price;
- * those (including v1 transactions this client cannot decode) are skipped.
+ * account's history back to `endTs`, then forward. Most transactions there only read the price and are skipped.
+ * Any read failure throws (the caller retries later) rather than skipping a transaction that may hold the update.
  */
 export async function findPushUpdate(conn: Connection, endTs: number): Promise<PushUpdate | null> {
   const sigs: { signature: string; blockTime?: number | null }[] = [];
@@ -245,14 +293,8 @@ export async function findPushUpdate(conn: Connection, endTs: number): Promise<P
     before = page[page.length - 1].signature;
   }
   for (const s of sigs.filter((s) => (s.blockTime ?? 0) >= endTs).reverse()) {
-    const tx = await conn.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" }).catch(() => null);
-    if (!tx) continue;
-    const keys = tx.transaction.message.staticAccountKeys;
-    for (const ix of tx.transaction.message.compiledInstructions) {
-      if (!keys[ix.programIdIndex]?.equals(PUSH_ORACLE_ID)) continue;
-      const u = decodePushUpdate(ix.data);
-      if (u && u.feedId === SOL_USD_FEED && u.expo === -8 && u.publishTime >= endTs) return { sig: s.signature, price: u.price, conf: u.conf, publishTime: u.publishTime };
-    }
+    const u = pushUpdateFromTx(await fetchTx(conn.rpcEndpoint, s.signature));
+    if (u && u.publishTime >= endTs) return { sig: s.signature, ...u };
   }
   return null;
 }
