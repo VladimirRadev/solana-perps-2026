@@ -39,7 +39,8 @@ loss without an options desk.
    Anyone can send the transaction; the keeper polls the price account every 2 s from just before expiry and sends
    it as soon as the first post-expiry price is on chain, and the web app
    has a "Settle now" button. Price, confidence, publish time, slot and the settler are written into the market's
-   record account.
+   record account. If nobody settles inside the window, only the market's creator can settle it, by hand, from
+   15 minutes after expiry (see Limits); such markets are flagged "manual".
 5. **Claim.** Winners claim 1 mUSDC per share; the keeper withdraws its liquidity-provider residuals.
 
 Creating a market is permissionless too: any wallet can call the Strike program's `CreateMarket` with an expiry
@@ -122,7 +123,9 @@ and the budget settings `COST_SOL` (SOL per market) and `UNTIL` (end of judging)
 market times the hourly expiries left until `UNTIL`. With enough for three markets per expiry it opens the full
 ladder; with enough for one, only the at-the-money strike; with less, one strike on every 2nd, 3rd, … hour (and
 opens it early enough that a market is always open). Extra SOL sent to the keeper widens the ladder again by itself.
-If the keeper stops, nothing is stuck: anyone can settle from the app, and open markets simply run to expiry.
+If the keeper stops, open markets run to expiry and anyone can still settle them from the app during the 60 s
+window after expiry. Once that window has passed without a settlement, only the creator's key can settle (manually),
+so the keeper's markets then wait until the keeper is back; it settles them on its first tick.
 
 **Gas station.** The pm-AMM faucet funds burner wallets with mUSDC, but its devnet SOL drip was empty on 1 Dec
 (`"solSkipped":"reserve"`), and a wallet without SOL cannot pay fees. The app then posts the burner's address to the
