@@ -272,3 +272,20 @@ export async function closeOutcomeIxs(conn: Connection, owner: PublicKey, r: { m
   }
   return ixs;
 }
+
+type ParsedTxLike = {
+  transaction: { message: { accountKeys: { pubkey: PublicKey }[] } };
+  meta: { logMessages?: string[] | null; preTokenBalances?: TokenBal[] | null; postTokenBalances?: TokenBal[] | null } | null;
+} | null;
+type TokenBal = { accountIndex: number; uiTokenAmount: { amount: string } };
+
+/** For the Stats tab: the trader (fee payer) and the creator fee in mUSDC of one swap on one of `markets`, read from
+ * the fee account's balance change in that transaction; null for anything else. */
+export function swapFee(tx: ParsedTxLike, feeAta: PublicKey, markets: Set<string>) {
+  if (!tx?.meta?.logMessages?.some((l) => l.includes("Instruction: Swap"))) return null;
+  const keys = tx.transaction.message.accountKeys.map((k) => k.pubkey.toBase58());
+  if (!keys.some((k) => markets.has(k))) return null;
+  const i = keys.indexOf(feeAta.toBase58());
+  const bal = (list?: TokenBal[] | null) => Number(list?.find((b) => b.accountIndex === i)?.uiTokenAmount.amount ?? 0);
+  return { trader: keys[0], fee: (bal(tx.meta.postTokenBalances) - bal(tx.meta.preTokenBalances)) / 1e6 };
+}

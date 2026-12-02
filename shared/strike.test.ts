@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Buffer } from "buffer";
 import { PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
-import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda } from "./strike.ts";
+import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN, closeOutcomeIxs, yesMintPda, noMintPda, swapFee } from "./strike.ts";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import type { Connection } from "@solana/web3.js";
 
@@ -105,4 +105,22 @@ test("outcome token accounts: close empty ones, burn and close the losing side a
   assert.deepEqual(kinds(await closeOutcomeIxs(fake({ [yes.toBase58()]: 0n, [no.toBase58()]: 5n }), owner, { market, outcome: 1 })), ["close", "burn", "close"]);
   // unclaimed winnings are never burned; missing accounts are skipped
   assert.deepEqual(kinds(await closeOutcomeIxs(fake({ [yes.toBase58()]: 3n }), owner, { market, outcome: 1 })), []);
+});
+
+test("stats: a swap's creator fee is read from the fee account's balance change, only on the keeper's markets", () => {
+  const [trader, fee, mine, theirs] = [1, 2, 3, 4].map((n) => new PublicKey(Buffer.alloc(32, n)));
+  const tx = (market: PublicKey, before: string, after: string, log = "Program log: Instruction: Swap") => ({
+    transaction: { message: { accountKeys: [trader, fee, market].map((pubkey) => ({ pubkey })) } },
+    meta: {
+      logMessages: [log],
+      preTokenBalances: [{ accountIndex: 1, uiTokenAmount: { amount: before } }],
+      postTokenBalances: [{ accountIndex: 1, uiTokenAmount: { amount: after } }],
+    },
+  });
+  const ours = new Set([mine.toBase58()]);
+  assert.deepEqual(swapFee(tx(mine, "500000", "600000"), fee, ours), { trader: trader.toBase58(), fee: 0.1 });
+  assert.deepEqual(swapFee(tx(mine, "0", "250000"), fee, ours), { trader: trader.toBase58(), fee: 0.25 });
+  assert.equal(swapFee(tx(theirs, "0", "100000"), fee, ours), null); // someone else's Strike market
+  assert.equal(swapFee(tx(mine, "0", "100000", "Program log: Instruction: ClaimWinnings"), fee, ours), null);
+  assert.equal(swapFee(null, fee, ours), null);
 });

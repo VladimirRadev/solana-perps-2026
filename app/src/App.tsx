@@ -550,7 +550,7 @@ function StatsView({ board }: { board: Board }) {
       <h2>Live numbers</h2>
       <p className="muted">
         Read from chain on load: Strike records, the pm-AMM vaults of open markets, and every transaction that paid the 1% creator fee into{" "}
-        <a href={solscan("account", FEE_ATA.toBase58())} target="_blank" rel="noreferrer">{short(FEE_ATA.toBase58())}</a> (one per buy or sell, so volume = fees ÷ 1%).
+        <a href={solscan("account", FEE_ATA.toBase58())} target="_blank" rel="noreferrer">{short(FEE_ATA.toBase58())}</a> (one per buy or sell). Only swaps on the keeper's markets count; each swap's fee is read from that transaction, and volume = the sum of those fees ÷ 1%.
       </p>
       <div className="tiles">
         {tiles.map(([k, v]) => (

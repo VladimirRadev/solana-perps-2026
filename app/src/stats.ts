@@ -1,20 +1,19 @@
 // Traction numbers from chain only. Every buy or sell on a Strike market pays the 1% creator fee into one token
-// account (FEE_ATA), so that account's transaction list is the trade list; volume = fees / 1%.
-import { vaultPda } from "../../shared/strike.ts";
+// account (FEE_ATA), so that account's transaction list is the trade list. Only swaps on the keeper's markets count;
+// creator fees = the sum of each swap's fee (the fee account's balance change in that transaction), volume = fees / 1%.
+import { swapFee, vaultPda } from "../../shared/strike.ts";
 import { FEE_ATA, conn } from "./chain";
 import type { Board } from "./chain";
 
 export type Stats = { trades: number; traders: number; volume: number; creatorFees: number; openLiquidity: number; progress: number; partial: boolean };
 
-const CACHE = "strike-stats-v1";
+const CACHE = "strike-stats-v2";
 const MAX_SIGS = 2000;
 
 export async function loadStats(board: Board, onUpdate: (s: Stats) => void): Promise<Stats> {
   const open = board.rows.filter((r) => r.rec.status === 0);
-  const [fees, vaults] = await Promise.all([
-    conn.getTokenAccountBalance(FEE_ATA).then((b) => Number(b.value.amount) / 1e6).catch(() => 0),
-    open.length ? conn.getMultipleParsedAccounts(open.map((r) => vaultPda(r.rec.market))) : Promise.resolve({ value: [] }),
-  ]);
+  const markets = new Set(board.rows.map((r) => r.rec.market.toBase58()));
+  const vaults = open.length ? await conn.getMultipleParsedAccounts(open.map((r) => vaultPda(r.rec.market))) : { value: [] };
   const openLiquidity = vaults.value.reduce((s, a) => {
     const d = a?.data as { parsed?: { info?: { tokenAmount?: { uiAmount?: number } } } } | undefined;
     return s + (d?.parsed?.info?.tokenAmount?.uiAmount ?? 0);
@@ -29,21 +28,31 @@ export async function loadStats(board: Board, onUpdate: (s: Stats) => void): Pro
     before = page[page.length - 1].signature;
   }
 
-  // signature -> trader (fee payer) or "" when the tx is not a swap; cached per browser
-  let cache: Record<string, string> = {};
+  // signature -> [trader (fee payer), creator fee in mUSDC], or null when the tx is not a swap on a keeper market;
+  // cached per browser
+  let cache: Record<string, [string, number] | null> = {};
   try {
     cache = JSON.parse(localStorage.getItem(CACHE) ?? "{}");
   } catch {
     /* private mode or corrupted: start empty */
   }
-  const s: Stats = { trades: 0, traders: 0, volume: fees / 0.01, creatorFees: fees, openLiquidity, progress: 0, partial: sigs.length >= MAX_SIGS };
+  const s: Stats = { trades: 0, traders: 0, volume: 0, creatorFees: 0, openLiquidity, progress: 0, partial: sigs.length >= MAX_SIGS };
   const todo = sigs.filter((x) => !(x in cache));
   const summarize = () => {
     const traders = new Set<string>();
     let trades = 0;
-    for (const x of sigs) if (cache[x]) (trades++, traders.add(cache[x]));
+    let fees = 0;
+    for (const x of sigs) {
+      const c = cache[x];
+      if (!c) continue;
+      trades++;
+      traders.add(c[0]);
+      fees += c[1];
+    }
     s.trades = trades;
     s.traders = traders.size;
+    s.creatorFees = fees;
+    s.volume = fees / 0.01;
     s.progress = sigs.length ? 1 - todo.length / sigs.length : 1;
     onUpdate(s);
   };
@@ -52,8 +61,8 @@ export async function loadStats(board: Board, onUpdate: (s: Stats) => void): Pro
     const chunk = todo.splice(0, 10);
     const txs = await conn.getParsedTransactions(chunk, { maxSupportedTransactionVersion: 0 });
     txs.forEach((tx, i) => {
-      const isSwap = tx?.meta?.logMessages?.some((l) => l.includes("Instruction: Swap"));
-      cache[chunk[i]] = isSwap ? tx!.transaction.message.accountKeys[0].pubkey.toBase58() : "";
+      const f = swapFee(tx, FEE_ATA, markets);
+      cache[chunk[i]] = f && [f.trader, f.fee];
     });
     try {
       localStorage.setItem(CACHE, JSON.stringify(cache));
