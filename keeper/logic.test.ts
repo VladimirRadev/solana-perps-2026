@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 import type { StrikeRecord } from "../shared/strike.ts";
-import { dueForManual, dueToResolve, fastPoll } from "./logic.ts";
+import { dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap } from "./logic.ts";
 
 const me = Keypair.generate().publicKey;
 const other = Keypair.generate().publicKey;
@@ -29,4 +29,37 @@ test("manual settlement: only our own markets still open 15 min after expiry", (
   const rs = [rec(1000), rec(1000, other), rec(1000, me, 1), rec(2000)];
   assert.deepEqual(dueForManual(rs, me, 1899), []);
   assert.deepEqual(dueForManual(rs, me, 1900).map((r) => r.endTs), [1000]);
+});
+
+test("gas: one batch reads at most 20 new valid wallet addresses and says where the next poll starts", () => {
+  const addrs = Array.from({ length: 25 }, () => Keypair.generate().publicKey.toBase58());
+  const msgs = [
+    { id: "a", message: "not a key" },
+    { id: "b", message: other.toBase58() + " " }, // trimmed
+    { id: "c", message: other.toBase58() }, // duplicate: counted once
+    ...addrs.map((a, i) => ({ id: `m${i}`, message: a })),
+  ];
+  const b = gasBatch(msgs, 20);
+  assert.equal(b.addrs.length, 20);
+  assert.equal(b.addrs[0], other.toBase58());
+  assert.equal(b.lastId, "m18"); // other + m0..m18 = 20 addresses; m19.. wait for the next poll
+  assert.deepEqual(gasBatch([], 20), { addrs: [], lastId: undefined });
+  assert.equal(gasBatch([{ id: "x", message: "junk" }], 20).lastId, "x"); // junk is consumed too
+});
+
+test("gas caps: 12 h per wallet, and every grant in the append-only log counts toward the hour and day caps", () => {
+  const a = me.toBase58();
+  const log = [{ to: a, t: 0 }, { to: a, t: 13 * 3600 }]; // the same wallet twice: two grants today
+  assert.equal(gasAllowed(log, a, 13 * 3600 + 100, 20, 10), false); // granted < 12 h ago
+  assert.equal(gasAllowed(log, other.toBase58(), 13 * 3600 + 100, 20, 3), true);
+  assert.equal(gasAllowed(log, other.toBase58(), 13 * 3600 + 100, 20, 2), false); // day cap 2 already used by 2 grants
+  assert.equal(gasAllowed(log, other.toBase58(), 13 * 3600 + 100, 1, 10), false); // hour cap
+  assert.equal(gasAllowed(log, a, 26 * 3600, 20, 10), true);
+});
+
+test("gas daily cap comes from the SOL budget: a share of the spare SOL spread over the days left", () => {
+  assert.equal(gasDailyCap(10, 0.05, 10, 0.5), 10); // 10 SOL * 0.5 / 10 days / 0.05 SOL
+  assert.equal(gasDailyCap(10, 0.05, 0.5, 0.5), 100); // under a day left: the whole share today
+  assert.equal(gasDailyCap(0.04, 0.05, 10, 0.5), 0);
+  assert.equal(gasDailyCap(-1, 0.05, 10, 0.5), 0);
 });

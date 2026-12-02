@@ -108,7 +108,8 @@ are derived from (expiry, strike), so a restart never opens a duplicate.
 `npm run keeper:forever` wraps it in a restart loop that logs to `keeper/state/keeper.log`; start it detached with
 `setsid nohup scripts/keeper-forever.sh >/dev/null 2>&1 &` (or in `tmux`, or as a systemd user unit). Settings are
 environment variables at the top of `keeper/keeper.ts`: `CADENCE_SECS` (3600), `HORIZON` (2 expiries ahead),
-`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (250), `GAS` (1), `GAS_PER_HOUR` (20), `GAS_PER_DAY` (60), `RPC_URL`,
+`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (250), `GAS` (1), `GAS_LAMPORTS` (0.05 SOL), `GAS_PER_HOUR` (20),
+`GAS_SHARE` (0.5), `RPC_URL`,
 and the budget settings `COST_SOL` (SOL per market) and `UNTIL` (end of judging).
 
 **Budget pacing.** Devnet SOL is scarce, so before each expiry the keeper divides its spare SOL by the cost of one
@@ -119,8 +120,12 @@ If the keeper stops, nothing is stuck: anyone can settle from the app, and open 
 
 **Gas station.** The pm-AMM faucet funds burner wallets with mUSDC, but its devnet SOL drip was empty on 1 Dec
 (`"solSkipped":"reserve"`), and a wallet without SOL cannot pay fees. The app then posts the burner's address to the
-public ntfy.sh topic in `shared/strike.ts`; the keeper sends that wallet 0.02 devnet SOL, at most once per wallet per
-12 h, only if it holds faucet mUSDC and has under 0.003 SOL, within the hourly and daily caps.
+public ntfy.sh topic in `shared/strike.ts`; the keeper sends that wallet 0.05 devnet SOL (enough for a whole
+session of trades), at most once per wallet per 12 h, only if it holds faucet mUSDC and has under 0.003 SOL. Caps:
+20 grants per hour, and a daily cap from the budget: `GAS_SHARE` of the spare SOL, spread over the days until
+`UNTIL`, divided by 0.05 (for example 10 spare SOL and 10 days left allow 10 grants a day). Every grant, a repeat
+grant to the same wallet included, counts toward the caps. The gas station runs on its own 10 s timer, checks at
+most 20 new addresses per poll with one RPC call, and saves its state after every grant.
 
 Building and deploying the program needs the Agave CLI (`cargo build-sbf`, `solana program deploy`).
 

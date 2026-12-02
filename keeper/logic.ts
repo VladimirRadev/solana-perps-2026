@@ -1,5 +1,5 @@
 // Pure decisions of the keeper (no RPC), unit-tested in keeper/logic.test.ts.
-import type { PublicKey } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { FALLBACK_DELAY_SECS, WINDOW_SECS, inWindow } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
 
@@ -16,3 +16,40 @@ export const dueToResolve = (records: StrikeRecord[], keeper: PublicKey, now: nu
 /** Our markets nobody settled from the oracle: the creator (this keeper) settles them by hand from 15 min after expiry. */
 export const dueForManual = (records: StrikeRecord[], keeper: PublicKey, now: number) =>
   records.filter((r) => ownOpen(r, keeper) && now >= r.endTs + FALLBACK_DELAY_SECS);
+
+const walletAddress = (text: string) => {
+  try {
+    const pk = new PublicKey(text.trim());
+    return PublicKey.isOnCurve(pk.toBytes()) ? pk.toBase58() : null; // a wallet, not a program address
+  } catch {
+    return null;
+  }
+};
+
+/** The next gas requests to check: up to `max` distinct wallet addresses, in order. `lastId` is the last ntfy message
+ * consumed (junk and duplicates included); the next poll starts after it, so nothing beyond the batch is skipped. */
+export function gasBatch(msgs: { id: string; message: string }[], max: number) {
+  const addrs: string[] = [];
+  let lastId: string | undefined;
+  for (const m of msgs) {
+    const a = walletAddress(String(m.message));
+    if (a && !addrs.includes(a)) {
+      if (addrs.length === max) break;
+      addrs.push(a);
+    }
+    lastId = m.id;
+  }
+  return { addrs, lastId };
+}
+
+export type Grant = { to: string; t: number };
+
+/** Once per wallet per 12 h; every grant in the log (re-grants too) counts toward the hourly and daily caps. */
+export const gasAllowed = (log: Grant[], to: string, now: number, perHour: number, perDay: number) =>
+  !log.some((g) => g.to === to && now - g.t < 12 * 3600) &&
+  log.filter((g) => now - g.t < 3600).length < perHour &&
+  log.filter((g) => now - g.t < 86_400).length < perDay;
+
+/** Grants per day the budget allows: `share` of the keeper's spare SOL, spread evenly over the days until UNTIL. */
+export const gasDailyCap = (spareSol: number, gasSol: number, daysLeft: number, share: number) =>
+  Math.max(0, Math.floor((Math.max(0, spareSol) * share) / Math.max(1, daysLeft) / gasSol));

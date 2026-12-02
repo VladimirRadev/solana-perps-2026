@@ -5,7 +5,7 @@
 //
 // Run: npm run keeper            (env: see CONFIG below)
 import { createRequire } from "node:module";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,7 +43,8 @@ import {
 } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
 import { fairYesProb, ladderStrikes, pace, realizedVol, seedBps } from "../shared/pricing.ts";
-import { dueForManual, dueToResolve, fastPoll } from "./logic.ts";
+import { dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap } from "./logic.ts";
+import type { Grant } from "./logic.ts";
 import type { Sample } from "../shared/pricing.ts";
 
 const require = createRequire(import.meta.url);
@@ -68,9 +69,9 @@ const CONFIG = {
   tickMs: Number(env("TICK_MS", "5000")),
   create: env("CREATE", "1") === "1",
   gas: env("GAS", "1") === "1", // fund judges' burner wallets with fee SOL (requests arrive on ntfy.sh/GAS_TOPIC)
-  gasLamports: Number(env("GAS_LAMPORTS", String(0.02 * LAMPORTS_PER_SOL))),
+  gasLamports: Number(env("GAS_LAMPORTS", String(0.05 * LAMPORTS_PER_SOL))), // a judge's whole session of fees
   gasPerHour: Number(env("GAS_PER_HOUR", "20")),
-  gasPerDay: Number(env("GAS_PER_DAY", "60")),
+  gasShare: Number(env("GAS_SHARE", "0.5")), // share of the spare SOL budget for gas; sets the daily grant cap
   stateDir: env("STATE_DIR", join(dirname(fileURLToPath(import.meta.url)), "state")),
 };
 const MIN_LEAD_SECS = 420; // never open a market with less than 7 minutes to run (pm-AMM minimum is 5)
@@ -87,8 +88,9 @@ const doneFile = join(CONFIG.stateDir, "collected.json");
 const gasFile = join(CONFIG.stateDir, "gas.json");
 let samples: Sample[] = existsSync(samplesFile) ? JSON.parse(readFileSync(samplesFile, "utf8")) : [];
 const collected = new Set<string>(existsSync(doneFile) ? JSON.parse(readFileSync(doneFile, "utf8")) : []);
-// gas station state: last ntfy message id read, and when each wallet was last funded (unix seconds)
-const gasState: { since: string; given: Record<string, number> } = existsSync(gasFile) ? JSON.parse(readFileSync(gasFile, "utf8")) : { since: "10m", given: {} };
+// gas station state: last ntfy message id read, and an append-only log of grants (wallet, unix seconds)
+const gasState: { since: string; grants: Grant[] } = { since: "10m", grants: [], ...(existsSync(gasFile) ? JSON.parse(readFileSync(gasFile, "utf8")) : {}) };
+const saveGas = () => (writeFileSync(gasFile + ".tmp", JSON.stringify(gasState)), renameSync(gasFile + ".tmp", gasFile));
 
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(0, 19) + "Z", ...a);
 const event = (e: Record<string, unknown>) => appendFileSync(eventsFile, JSON.stringify({ at: new Date().toISOString(), ...e }) + "\n");
@@ -274,47 +276,53 @@ async function closeOutcomeAccounts(r: StrikeRecord) {
 /**
  * Gas station. The pm-AMM faucet gives burner wallets mUSDC but currently no SOL ("solSkipped":"reserve"), and a
  * wallet without SOL cannot pay fees. The web app posts the burner's address to a public ntfy.sh topic; this sends
- * it a little devnet SOL. Limits: once per wallet per 12 h, only wallets that already hold the faucet's mUSDC and
- * have < 0.003 SOL, at most GAS_PER_HOUR / GAS_PER_DAY grants, and never below the SOL the keeper needs for markets.
+ * it GAS_LAMPORTS of devnet SOL. Runs on its own 10 s timer, outside the market tick. Limits: once per wallet per
+ * 12 h, only wallets that already hold the faucet's mUSDC and have < 0.003 SOL, at most GAS_PER_HOUR grants per hour
+ * and a daily cap from the SOL budget (GAS_SHARE of the spare SOL spread over the days until UNTIL), never below
+ * the SOL the keeper needs for markets. At most 20 addresses per poll, read with one RPC call; the state is saved
+ * after every grant and the ntfy cursor moves only after that, so a crash cannot grant twice or skip a request.
  */
-let lastGasPoll = 0;
-async function gasStation(now: number) {
-  if (!CONFIG.gas || now - lastGasPoll < 10) return;
-  lastGasPoll = now;
-  const res = await fetch(`https://ntfy.sh/${GAS_TOPIC}/json?poll=1&since=${gasState.since}`, { signal: AbortSignal.timeout(8000) });
-  if (!res.ok) return;
-  const msgs = (await res.text()).split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.event === "message");
-  if (!msgs.length) return;
-  gasState.since = msgs[msgs.length - 1].id;
-  const lastHour = Object.values(gasState.given).filter((t) => now - t < 3600).length;
-  const lastDay = Object.values(gasState.given).filter((t) => now - t < 86_400).length;
-  let granted = 0;
-  for (const addr of new Set<string>(msgs.map((m) => String(m.message).trim()))) {
-    let pk: PublicKey;
-    try {
-      pk = new PublicKey(addr);
-      if (!PublicKey.isOnCurve(pk.toBytes())) continue;
-    } catch {
-      continue;
+let gasBusy = false;
+async function gasLoop() {
+  if (!CONFIG.gas || gasBusy) return;
+  gasBusy = true;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const res = await fetch(`https://ntfy.sh/${GAS_TOPIC}/json?poll=1&since=${gasState.since}`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return;
+    const msgs = (await res.text()).split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.event === "message");
+    const { addrs, lastId } = gasBatch(msgs, 20);
+    if (!lastId) return;
+    const pks = addrs.map((a) => new PublicKey(a));
+    const accs = await conn.getMultipleAccountsInfo([keeper.publicKey, ...pks, ...pks.map((pk) => getAssociatedTokenAddressSync(USDC_MINT, pk))]);
+    let mine = accs[0]?.lamports ?? 0;
+    const perDay = gasDailyCap(mine / LAMPORTS_PER_SOL - CONFIG.minSolForCreate, CONFIG.gasLamports / LAMPORTS_PER_SOL, (CONFIG.untilTs - now) / 86_400, CONFIG.gasShare);
+    for (const [i, to] of addrs.entries()) {
+      const sol = accs[1 + i]?.lamports ?? 0;
+      const hasUsdc = Boolean(accs[1 + addrs.length + i]);
+      if (sol >= 0.003 * LAMPORTS_PER_SOL || !hasUsdc || mine < (CONFIG.minSolForCreate + 0.2) * LAMPORTS_PER_SOL) continue;
+      if (!gasAllowed(gasState.grants, to, now, CONFIG.gasPerHour, perDay)) {
+        log(`gas refused for ${to}: caps (${CONFIG.gasPerHour}/h, ${perDay}/day from the budget) or funded < 12 h ago`);
+        continue;
+      }
+      try {
+        const sig = await send([SystemProgram.transfer({ fromPubkey: keeper.publicKey, toPubkey: pks[i], lamports: CONFIG.gasLamports })], 10_000);
+        gasState.grants.push({ to, t: now });
+        saveGas();
+        mine -= CONFIG.gasLamports;
+        log(`gas ${CONFIG.gasLamports / LAMPORTS_PER_SOL} SOL -> ${to} sig=${sig}`);
+        event({ kind: "gas", to, sig });
+      } catch (e) {
+        log("gas failed:", (e as Error).message.split("\n")[0]);
+      }
     }
-    if (now - (gasState.given[addr] ?? 0) < 12 * 3600 || lastHour + granted >= CONFIG.gasPerHour || lastDay + granted >= CONFIG.gasPerDay) continue;
-    const [sol, mine, hasUsdc] = await Promise.all([
-      conn.getBalance(pk),
-      conn.getBalance(keeper.publicKey),
-      conn.getAccountInfo(getAssociatedTokenAddressSync(USDC_MINT, pk)).then(Boolean),
-    ]);
-    if (sol >= 0.003 * LAMPORTS_PER_SOL || !hasUsdc || mine < (CONFIG.minSolForCreate + 0.2) * LAMPORTS_PER_SOL) continue;
-    try {
-      const sig = await send([SystemProgram.transfer({ fromPubkey: keeper.publicKey, toPubkey: pk, lamports: CONFIG.gasLamports })], 10_000);
-      gasState.given[addr] = now;
-      granted++;
-      log(`gas ${CONFIG.gasLamports / LAMPORTS_PER_SOL} SOL -> ${addr} sig=${sig}`);
-      event({ kind: "gas", to: addr, sig });
-    } catch (e) {
-      log("gas failed:", (e as Error).message.split("\n")[0]);
-    }
+    gasState.since = lastId;
+    saveGas();
+  } catch (e) {
+    log("gas station error:", (e as Error).message.split("\n")[0]);
+  } finally {
+    gasBusy = false;
   }
-  writeFileSync(gasFile, JSON.stringify(gasState));
 }
 
 /** Keep the keeper's mUSDC topped up from the pm-AMM faucet (1,000 per claim, 1 claim per wallet per hour); the faucet
@@ -367,7 +375,6 @@ async function tick() {
     void manualDue(now); // own single flight; can take ~30 s of RPC reads, so it does not hold up the tick
     if (CONFIG.create && now - p.publishTime < 120) await createDue(records, p.price, now); // only on a fresh price
     await collect(records);
-    await gasStation(now).catch((e) => log("gas station error:", (e as Error).message));
     if (CONFIG.rpc.includes("devnet")) await faucetTopUp(now).catch((e) => log("faucet error:", (e as Error).message));
   } catch (e) {
     log("tick error:", (e as Error).message.split("\n")[0]);
@@ -380,3 +387,4 @@ await setup().catch((e) => log("setup failed (fund the keeper with devnet SOL), 
 await tick();
 setInterval(tick, CONFIG.tickMs);
 setInterval(resolveLoop, 2000);
+setInterval(gasLoop, 10_000);
