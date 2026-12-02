@@ -40,14 +40,23 @@ test("ladder brackets spot and rounds to 10 cents", () => {
   assert.deepEqual(ladderStrikes(73.39, 0.65, 7200, [0, 0]), [73.4]);
 });
 
-test("hedge plan offsets the perp loss at the strike", () => {
-  const h = hedgePlan({ side: "long", sizeSol: 10, entry: 75, strike: 72, tokenPrice: 0.2 })!;
+test("hedge plan is sized with the pool's quote, fee and price impact included", () => {
+  // flat price 0.20 with the 2% fee: 1 mUSDC buys 4.9 shares, so net per mUSDC = 3.9
+  const flat = (usdc: number) => (usdc * 0.98) / 0.2;
+  const h = hedgePlan({ side: "long", sizeSol: 10, entry: 75, strike: 72, quote: flat })!;
   assert.equal(h.buy, "NO");
   near(h.lossAtStrike, 30, 1e-9);
-  near(h.tokens * (1 - 0.2), 30, 1e-9); // net payout covers the loss
-  near(h.cost, 7.5, 1e-9);
-  assert.equal(hedgePlan({ side: "short", sizeSol: 1, entry: 75, strike: 72, tokenPrice: 0.5 }), null);
-  assert.equal(hedgePlan({ side: "short", sizeSol: 2, entry: 70, strike: 72, tokenPrice: 0.5 })!.buy, "YES");
+  near(h.cost, 30 / 3.9, 1e-6); // the fee-free arithmetic (7.5) would leave the loss uncovered
+  near(h.payoutIfHit - h.cost, 30, 1e-6); // payout minus premium covers the loss
+  assert.equal(h.tooThin, false);
+  // price impact: the average price rises with size, so it costs more than the flat quote
+  const impact = (usdc: number) => 20 * (1 - Math.exp(-usdc / 20)) * 4.9;
+  const hi = hedgePlan({ side: "long", sizeSol: 10, entry: 75, strike: 72, quote: impact })!;
+  assert.ok(hi.cost > h.cost && hi.payoutIfHit - hi.cost >= 30 - 1e-6);
+  // a pool that can never pay out enough
+  assert.equal(hedgePlan({ side: "long", sizeSol: 10, entry: 75, strike: 72, quote: (u) => Math.min(u / 0.2, 20) })!.tooThin, true);
+  assert.equal(hedgePlan({ side: "short", sizeSol: 1, entry: 75, strike: 72, quote: flat }), null);
+  assert.equal(hedgePlan({ side: "short", sizeSol: 2, entry: 70, strike: 72, quote: flat })!.buy, "YES");
 });
 
 test("pacing spends the spare SOL evenly until the end date", () => {

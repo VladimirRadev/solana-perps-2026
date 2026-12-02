@@ -345,16 +345,25 @@ function PortfolioView(p: {
     const row = rowOf(x);
     const settled = x.rec.status !== 0;
     const won = settled && ((x.side === "yes" && x.rec.outcome === 1) || (x.side === "no" && x.rec.outcome === 2));
-    const price = settled ? (won ? 1 : 0) : row?.st ? (x.side === "yes" ? row.st.price : 1 - row.st.price) : 0;
-    total += x.amount * price;
     const open = !settled && x.rec.endTs > p.now;
+    // what the shares fetch if sold now: the pm-AMM sell quote (fee and price impact included), not shares x price
+    let worth: number | null = settled ? (won ? x.amount : 0) : null;
+    if (open && row?.m) {
+      try {
+        worth = quote(row.m, x.side === "yes" ? "yesToUsdc" : "noToUsdc", Math.round(x.amount * 1e6)).out / 1e6;
+      } catch {
+        worth = null;
+      }
+    }
+    total += worth ?? 0;
     return (
       <div key={x.tokenAccount.toBase58()} className="pos">
         <div>
           <b className={x.side === "yes" ? "up" : "down"}>{x.side === "yes" ? "HIGHER" : "LOWER"}</b> SOL above {strikeLabel(x.rec.strike)} at {timeLabel(x.rec.endTs)}
           <small className="muted">
             {" "}
-            {x.amount.toFixed(2)} shares · worth {(x.amount * price).toFixed(2)} mUSDC{open ? ` · pays ${x.amount.toFixed(2)} if right` : ""}
+            {x.amount.toFixed(2)} shares · {worth === null ? "awaiting settlement" : `${open ? "sells now for" : "worth"} ${worth.toFixed(2)} mUSDC`}
+            {open ? ` · pays ${x.amount.toFixed(2)} if right` : ""}
           </small>
         </div>
         <div>
@@ -381,7 +390,7 @@ function PortfolioView(p: {
   return (
     <section>
       <h2>
-        Your positions <span className="muted">· {total.toFixed(2)} mUSDC at current prices</span>
+        Your positions <span className="muted">· {total.toFixed(2)} mUSDC if sold now</span>
       </h2>
       {items}
     </section>
@@ -449,14 +458,14 @@ function HedgeView({ board, now, busy, onBuy }: { board: Board; now: number; bus
   const sorted = [...candidates].sort((a, b) => a.rec.endTs - b.rec.endTs || (side === "long" ? Number(b.rec.strike - a.rec.strike) : Number(a.rec.strike - b.rec.strike)));
   const [pick, setPick] = useState<string>("");
   const row = sorted.find((r) => r.rec.market.toBase58() === pick) ?? sorted[0];
-  const tokenPrice = row ? (side === "long" ? 1 - row.st!.price : row.st!.price) : 0;
-  const plan = row ? hedgePlan({ side, sizeSol: size, entry, strike: usd(row.rec.strike), tokenPrice }) : null;
+  const dir: SwapDirection = side === "long" ? "usdcToNo" : "usdcToYes";
+  const plan = row?.m ? hedgePlan({ side, sizeSol: size, entry, strike: usd(row.rec.strike), quote: (u) => quote(row.m!, dir, Math.floor(u * 1e6)).out / 1e6 }) : null;
   return (
     <section className="hedge">
       <h2>Hedge my perp</h2>
       <p className="muted">
-        A perp loses money in a straight line as SOL moves against you. A Strike share pays a fixed 1 mUSDC if SOL finishes past a strike at the hour, so a few shares cap the loss
-        of the next hour for a known, upfront price: a put (for a long) or a call (for a short) sold by the pm-AMM, with no options desk behind it.
+        A perp loses money in a straight line as SOL moves against you. A Strike share pays a fixed 1 mUSDC if SOL finishes past a strike at the hour. Buy enough of them and
+        their payout covers the perp's loss at that strike, for a premium you know upfront: a put (for a long) or a call (for a short) sold by the pm-AMM, with no options desk behind it.
       </p>
       <div className="form">
         <label>
@@ -489,13 +498,15 @@ function HedgeView({ board, now, busy, onBuy }: { board: Board; now: number; bus
         <p className="muted">No open strike on the losing side of your entry. Move the entry or wait for the next ladder.</p>
       ) : !plan ? (
         <p className="muted">Nothing to hedge at this strike.</p>
+      ) : plan.tooThin ? (
+        <p className="muted">This market's pool cannot pay out enough to cover a ${plan.lossAtStrike.toFixed(2)} loss. Pick a strike nearer your entry or a smaller size.</p>
       ) : (
         <div className="plan">
           <p>
             If SOL ends {side === "long" ? "at or below" : "above"} <b>{strikeLabel(row.rec.strike)}</b> at {timeLabel(row.rec.endTs)}, your perp is down about <b>${plan.lossAtStrike.toFixed(2)}</b>.
-            Buy <b>{plan.tokens.toFixed(2)} {plan.buy === "NO" ? "LOWER" : "HIGHER"}</b> shares at {cents(tokenPrice)} for <b>{plan.cost.toFixed(2)} mUSDC</b>: they pay {plan.payoutIfHit.toFixed(2)} mUSDC in that case, which covers the loss after the premium.
+            Buy <b>{plan.tokens.toFixed(2)} {plan.buy === "NO" ? "LOWER" : "HIGHER"}</b> shares for <b>{plan.cost.toFixed(2)} mUSDC</b> (average {cents(plan.cost / plan.tokens)} each, the pool's exact quote with its fee and price impact): they pay {plan.payoutIfHit.toFixed(2)} mUSDC in that case, which covers the loss after the premium.
           </p>
-          <button disabled={!!busy} className={plan.buy === "NO" ? "buy down" : "buy up"} onClick={() => onBuy(row, plan.buy === "NO" ? "usdcToNo" : "usdcToYes", plan.cost)}>
+          <button disabled={!!busy} className={plan.buy === "NO" ? "buy down" : "buy up"} onClick={() => onBuy(row, dir, plan.cost)}>
             Buy hedge · {plan.cost.toFixed(2)} mUSDC
           </button>
           <p className="muted small">The fill is quoted on the live curve with 1.5% slippage; large hedges move the price. Perp positions are not read on chain: enter them by hand.</p>
