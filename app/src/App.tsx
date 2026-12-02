@@ -5,7 +5,7 @@ import type { PublicKey } from "@solana/web3.js";
 import { evidenceMatches, fetchTx, inWindow, strikeLabel, timeLabel, usd, STRIKE_PROGRAM_ID, PM_AMM_ID, SOL_USD_PUSH, USDC_MINT, authorityPda, WINDOW_SECS } from "../../shared/strike.ts";
 import type { StrikeRecord } from "../../shared/strike.ts";
 import { hedgePlan } from "../../shared/pricing.ts";
-import { FEE_ATA, RPC, SLIPPAGE_BPS, closeEmpty, conn, errText, loadBoard, loadPositions, quote, settle, short, solscan, swap } from "./chain";
+import { FEE_ATA, HISTORY_RPC, SLIPPAGE_BPS, closeEmpty, conn, errText, loadBoard, loadPositions, quote, settle, short, solscan, swap } from "./chain";
 import type { Board, Position, Row } from "./chain";
 import { injectedWallets, useWallet } from "./wallet";
 import type { WalletApi } from "./wallet";
@@ -463,7 +463,7 @@ async function openSettleTx(record: PublicKey) {
 function Evidence({ rec }: { rec: StrikeRecord }) {
   const [state, setState] = useState<"checking" | "match" | "mismatch" | "unreadable">("checking");
   useEffect(() => {
-    fetchTx(RPC, rec.settleSig!)
+    fetchTx(HISTORY_RPC, rec.settleSig!)
       .then((tx) => setState(evidenceMatches(rec, tx) ? "match" : "mismatch"))
       .catch(() => setState("unreadable"));
   }, [rec.settleSig]); // eslint-disable-line react-hooks/exhaustive-deps -- once per record, not per board refresh

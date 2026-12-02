@@ -68,6 +68,8 @@ export function useWallet() {
           const nb = await getBalances(conn, kp.publicKey);
           setBalances(nb);
           if (nb.sol >= MIN_SOL) break;
+          // ask again every 15 s: the gas station skips a request that arrives before the faucet's mUSDC has landed
+          if (i % 5 === 4) await requestGas(kp.publicKey);
         }
       }
       if (cancelled) return;

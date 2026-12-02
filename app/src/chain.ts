@@ -23,6 +23,8 @@ import type { MarketState } from "../../vendor/pm-amm-kit/pm-amm-helpers";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 
 export const RPC = new URLSearchParams(location.search).get("rpc") ?? "https://api.devnet.solana.com";
+/** Where manual-settlement evidence (Pyth push transactions) is read: the same RPC, unless a local test sets ?history=. */
+export const HISTORY_RPC = new URLSearchParams(location.search).get("history") ?? RPC;
 export const conn = new Connection(RPC, "confirmed");
 export const readClient: PmAmmClient = PmAmmClient.readOnly(conn, PM_AMM_ID, USDC_MINT);
 export const FEE_ATA = getAssociatedTokenAddressSync(USDC_MINT, authorityPda(), true);
