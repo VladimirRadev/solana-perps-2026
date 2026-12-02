@@ -206,7 +206,8 @@ async function createDue(records: StrikeRecord[], spot: number, now: number) {
   const sigma = realizedVol(samples);
   const spare = (await conn.getBalance(keeper.publicKey)) / LAMPORTS_PER_SOL - CONFIG.minSolForCreate;
   const plan = pace(spare, CONFIG.costSol, Math.ceil((CONFIG.untilTs - now) / CONFIG.cadenceSecs), CONFIG.offsets.length);
-  const planText = `${plan.strikes} strike(s) on every ${plan.stride === 1 ? "" : plan.stride + "th "}expiry`;
+  const nth = (n: number) => n + (n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th");
+  const planText = `${plan.strikes} strike(s) on every ${plan.stride === 1 ? "" : nth(plan.stride) + " "}expiry`;
   if (planText !== lastPlan) log(`budget: ${spare.toFixed(3)} spare SOL -> ${(lastPlan = planText)}`);
   const horizon = Math.max(CONFIG.horizon, Math.min(plan.stride, 24)); // keep one market open between paced expiries
   const first = Math.ceil((now + MIN_LEAD_SECS) / CONFIG.cadenceSecs) * CONFIG.cadenceSecs;
