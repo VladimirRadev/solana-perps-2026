@@ -11,8 +11,9 @@ pub const CENT: i64 = 1_000_000;
 pub const WINDOW_SECS: i64 = 60;
 /// Reject prices whose confidence interval is wider than 1% of the price (100 bps).
 pub const MAX_CONF_BPS: u64 = 100;
-/// If nobody brings a valid price in the window, the creator may settle by hand only after this delay.
-pub const FALLBACK_DELAY_SECS: i64 = 86_400;
+/// If nobody settled from the oracle in the window, the creator may settle by hand from this long after expiry.
+/// Once the 60 s window has passed the oracle path is closed for good, so waiting longer would protect nothing.
+pub const FALLBACK_DELAY_SECS: i64 = 900;
 
 pub const OUTCOME_NONE: u8 = 0;
 pub const OUTCOME_YES: u8 = 1;
@@ -31,6 +32,7 @@ pub enum LogicError {
     OutsideWindow,
     ConfidenceTooWide,
     NonPositivePrice,
+    TooEarly,
 }
 
 /// The fields of a Pyth `PriceUpdateV2` account that settlement needs.
@@ -93,6 +95,22 @@ pub fn settle(p: &PythPrice, feed_id: &[u8; 32], strike: i64, end_ts: i64) -> Re
     Ok(if p.price > strike { OUTCOME_YES } else { OUTCOME_NO })
 }
 
+/// Manual settlement (creator only, from end_ts + 15 min). The program cannot check this price any more (the push
+/// account has moved on), so the creator declares the Pyth update it used; the outcome follows from that price by
+/// the same rule as the oracle path, and the record is flagged STATUS_FALLBACK ("manual").
+pub fn settle_manual(price: i64, publish_time: i64, strike: i64, end_ts: i64, now: i64) -> Result<u8, LogicError> {
+    if now < end_ts + FALLBACK_DELAY_SECS {
+        return Err(LogicError::TooEarly);
+    }
+    if publish_time < end_ts {
+        return Err(LogicError::OutsideWindow);
+    }
+    if price <= 0 {
+        return Err(LogicError::NonPositivePrice);
+    }
+    Ok(if price > strike { OUTCOME_YES } else { OUTCOME_NO })
+}
+
 /// Days since 1970-01-01 -> (year, month, day). Howard Hinnant's civil_from_days.
 pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
@@ -126,7 +144,7 @@ pub fn market_name(strike: i64, end_ts: i64) -> String {
 }
 
 /// On-chain record of one Strike market, stored in the PDA ["strike", pm_market].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record {
     pub bump: u8,
     pub status: u8,
@@ -144,10 +162,36 @@ pub struct Record {
     pub settle_slot: u64,
     pub resolved_ts: i64,
     pub resolver: [u8; 32],
+    /// Manual settlement only: signature of the Pyth push-oracle transaction the declared price came from.
+    pub settle_sig: [u8; 64],
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Record {
+            bump: 0,
+            status: 0,
+            outcome: 0,
+            seed_bps: 0,
+            pm_market: [0; 32],
+            creator: [0; 32],
+            market_id: 0,
+            strike: 0,
+            end_ts: 0,
+            created_ts: 0,
+            settle_price: 0,
+            settle_conf: 0,
+            settle_publish_time: 0,
+            settle_slot: 0,
+            resolved_ts: 0,
+            resolver: [0; 32],
+            settle_sig: [0; 64],
+        }
+    }
 }
 
 pub const RECORD_TAG: [u8; 8] = *b"strike01";
-pub const RECORD_LEN: usize = 184;
+pub const RECORD_LEN: usize = 248;
 
 impl Record {
     pub fn pack(&self, out: &mut [u8]) {
@@ -169,6 +213,7 @@ impl Record {
         out[136..144].copy_from_slice(&self.settle_slot.to_le_bytes());
         out[144..152].copy_from_slice(&self.resolved_ts.to_le_bytes());
         out[152..184].copy_from_slice(&self.resolver);
+        out[184..248].copy_from_slice(&self.settle_sig);
     }
 
     pub fn unpack(d: &[u8]) -> Option<Record> {
@@ -195,6 +240,7 @@ impl Record {
             settle_slot: u(136),
             resolved_ts: i(144),
             resolver: a32(152),
+            settle_sig: d[184..248].try_into().unwrap(),
         })
     }
 }
@@ -290,6 +336,17 @@ mod tests {
     }
 
     #[test]
+    fn manual_settlement_waits_15_minutes_and_follows_the_declared_price() {
+        let end = 1_000_000;
+        let k = 7_300_000_000;
+        assert_eq!(settle_manual(7_350_000_000, end + 20, k, end, end + 899), Err(LogicError::TooEarly));
+        assert_eq!(settle_manual(7_350_000_000, end + 20, k, end, end + 900), Ok(OUTCOME_YES));
+        assert_eq!(settle_manual(k, end + 20, k, end, end + 900), Ok(OUTCOME_NO)); // a tie is NO, as on the oracle path
+        assert_eq!(settle_manual(7_350_000_000, end - 1, k, end, end + 900), Err(LogicError::OutsideWindow));
+        assert_eq!(settle_manual(0, end + 20, k, end, end + 900), Err(LogicError::NonPositivePrice));
+    }
+
+    #[test]
     fn record_roundtrip() {
         let r = Record {
             bump: 254,
@@ -308,6 +365,7 @@ mod tests {
             settle_slot: 528_000_000,
             resolved_ts: 1_796_133_620,
             resolver: [3; 32],
+            settle_sig: [4; 64],
         };
         let mut buf = [0u8; RECORD_LEN];
         r.pack(&mut buf);

@@ -23,7 +23,8 @@ const section = (title: string, kinds: string[], cols: string, row: (e: any) => 
 const settled = (market: string) => {
   const r = records.get(market);
   if (!r || r.status === 0) return "| not settled yet | | |";
-  const how = r.status === 1 ? `Pyth $${usd(r.settlePrice).toFixed(4)} ± ${usd(r.settleConf).toFixed(4)}, published +${r.settlePublishTime - r.endTs} s` : "creator fallback";
+  const px = `Pyth $${usd(r.settlePrice).toFixed(4)} ± ${usd(r.settleConf).toFixed(4)}, published +${r.settlePublishTime - r.endTs} s`;
+  const how = r.status === 1 ? px : `MANUAL by the creator: ${px}, from push tx ${r.settleSig ? tx(r.settleSig) : "?"}`;
   return `| ${r.outcome === 1 ? "**YES**" : "**NO**"} | ${how} | ${acc(r.resolver.toBase58())} |`;
 };
 
@@ -40,7 +41,7 @@ Solscan on devnet. Times are UTC. Generated ${new Date().toISOString().slice(0, 
 ${section("Program deployment", ["deploy"], "time | what | tx", (e) => `| ${when(e)} | ${e.what} | ${tx(e.sig)} |`)}
 ${section("Create (Strike program → pm-AMM initialize_market, plus deposit_liquidity)", ["create"], "time | strike | expiry | seed | market | tx", (e) => `| ${when(e)} | ${strike(e.strike)} | ${utc(e.endTs)} | ${(e.seedBps / 100).toFixed(2)}% | ${acc(e.market)} | ${tx(e.sig)} |`)}
 ${section("Trade (pm-AMM swap at the quoted price)", ["trade"], "time | wallet | side | mUSDC in | shares quoted | shares received | market | tx", (e) => `| ${when(e)} | ${acc(e.wallet)} | ${e.dir === "usdcToYes" ? "HIGHER (YES)" : "LOWER (NO)"} | ${e.usdc} | ${e.quoted?.toFixed(6) ?? ""} | ${e.received?.toFixed(6) ?? ""} | ${acc(e.market)} | ${tx(e.sig)} |`)}
-${section("Resolve (Strike program reads Pyth → pm-AMM resolve_market)", ["resolve"], "time | strike | expiry | market | tx | outcome | settlement price | settled by", (e) => `| ${when(e)} | ${strike(e.strike)} | ${utc(e.endTs)} | ${acc(e.market)} | ${tx(e.sig)} ${settled(e.market)}`)}
+${section("Resolve (Strike program reads Pyth → pm-AMM resolve_market; MANUAL = creator settlement after a missed window)", ["resolve", "manual"], "time | strike | expiry | market | tx | outcome | settlement price | settled by", (e) => `| ${when(e)} | ${strike(e.strike)} | ${utc(e.endTs)} | ${acc(e.market)} | ${tx(e.sig)} ${settled(e.market)}`)}
 ${section("Claim (pm-AMM claim_winnings)", ["claim"], "time | wallet | mUSDC paid | market | tx", (e) => `| ${when(e)} | ${acc(e.wallet)} | ${e.usdc ?? ""} | ${acc(e.market)} | ${tx(e.sig)} |`)}
 ${section("Keeper collects its liquidity (claim_lp_residuals, claim_winnings, then closes its token accounts)", ["collect", "close"], "time | step | market | tx", (e) => `| ${when(e)} | ${e.step ?? "close token accounts"} | ${acc(e.market)} | ${tx(e.sig)} |`)}
 ${section("Gas station grants (devnet SOL for fees)", ["gas"], "time | wallet | tx", (e) => `| ${when(e)} | ${acc(e.to)} | ${tx(e.sig)} |`)}

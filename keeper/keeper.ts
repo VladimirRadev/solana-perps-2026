@@ -30,7 +30,9 @@ import {
   authorityPda,
   createMarketIx,
   decodePyth,
+  fallbackIx,
   fetchRecords,
+  findPushUpdate,
   marketIdFor,
   noMintPda,
   resolveIx,
@@ -41,7 +43,7 @@ import {
 } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
 import { fairYesProb, ladderStrikes, pace, realizedVol, seedBps } from "../shared/pricing.ts";
-import { dueToResolve, fastPoll } from "./logic.ts";
+import { dueForManual, dueToResolve, fastPoll } from "./logic.ts";
 import type { Sample } from "../shared/pricing.ts";
 
 const require = createRequire(import.meta.url);
@@ -51,6 +53,7 @@ const { AnchorProvider, Wallet } = require("@anchor-lang/core");
 const env = (k: string, d: string) => process.env[k] ?? d;
 const CONFIG = {
   rpc: env("RPC_URL", "https://api.devnet.solana.com"),
+  historyRpc: env("PYTH_HISTORY_RPC", env("RPC_URL", "https://api.devnet.solana.com")), // where Pyth push history is read
   keypair: env("KEEPER_KEYPAIR", join(homedir(), ".config/solana-perps-2026/keeper.json")),
   cadenceSecs: Number(env("CADENCE_SECS", "3600")), // one expiry every hour, on the hour (UTC)
   horizon: Number(env("HORIZON", "2")), // keep markets open for the next N expiries (each market lives N hours)
@@ -143,7 +146,46 @@ async function resolveLoop() {
 function warnMissed(now: number) {
   for (const r of records.filter((r) => r.status === 0 && r.creator.equals(keeper.publicKey) && now > r.endTs + WINDOW_SECS && !warned.has(r.market.toBase58()))) {
     warned.add(r.market.toBase58());
-    log(`WARNING market ${r.market.toBase58()} missed the ${WINDOW_SECS} s oracle window`);
+    log(`WARNING market ${r.market.toBase58()} missed the ${WINDOW_SECS} s oracle window; manual settlement from 15 min after expiry`);
+  }
+}
+
+/**
+ * Manual settlement of our markets that missed the 60 s oracle window (keeper or RPC down): from 15 min after expiry
+ * the creator declares the first Pyth push update published at or after expiry, with that transaction's signature.
+ * The program cannot re-check it, so it is trusted and flagged "manual" on chain and in the app.
+ */
+const history = new Connection(CONFIG.historyRpc, "confirmed");
+let manualBusy = false;
+const manualTried = new Map<number, number>(); // expiry -> last attempt (unix s)
+async function manualDue(now: number) {
+  const due = dueForManual(records, keeper.publicKey, now).filter((r) => now - (manualTried.get(r.endTs) ?? 0) > 300);
+  if (manualBusy || !due.length) return;
+  manualBusy = true;
+  try {
+    for (const endTs of new Set(due.map((r) => r.endTs))) {
+      manualTried.set(endTs, now);
+      const u = await findPushUpdate(history, endTs);
+      if (!u) {
+        log(`manual settlement ${timeLabel(endTs)}: no Pyth push update found yet, retry in 5 min`);
+        continue;
+      }
+      const batch = due.filter((r) => r.endTs === endTs);
+      for (let i = 0; i < batch.length; i += 3) {
+        const part = batch.slice(i, i + 3);
+        const sig = await send(part.map((r) => fallbackIx(keeper.publicKey, r.market, u)), 100_000 * part.length);
+        for (const r of part) {
+          r.status = 2;
+          log(`settled MANUALLY ${strikeLabel(r.strike)} @ ${timeLabel(endTs)} from Pyth push ${u.sig} (published +${u.publishTime - endTs} s) sig=${sig}`);
+          event({ kind: "manual", market: r.market.toBase58(), strike: r.strike.toString(), endTs, price: String(u.price), publishTime: u.publishTime, pushSig: u.sig, sig });
+        }
+      }
+    }
+  } catch (e) {
+    log("manual settlement error (retry in 5 min):", (e as Error).message.split("\n")[0]);
+  } finally {
+    manualBusy = false;
+    lastRecordsAt = 0;
   }
 }
 
@@ -322,6 +364,7 @@ async function tick() {
       lastRecordsAt = now;
     }
     warnMissed(now);
+    void manualDue(now); // own single flight; can take ~30 s of RPC reads, so it does not hold up the tick
     if (CONFIG.create && now - p.publishTime < 120) await createDue(records, p.price, now); // only on a fresh price
     await collect(records);
     await gasStation(now).catch((e) => log("gas station error:", (e as Error).message));

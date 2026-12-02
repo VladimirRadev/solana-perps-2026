@@ -6,7 +6,8 @@
 //! Instructions (first data byte):
 //!   0 CreateMarket  { market_id u64, end_ts i64, strike i64 (1e-8 USD, whole cents), initial_price_bps u16 }
 //!   1 Resolve       {}            anyone, with the Pyth SOL/USD push account
-//!   2 ResolveFallback { side u8 } creator only, and only 24 h after expiry if nobody resolved by oracle
+//!   2 ResolveFallback { price i64, conf u64, publish_time i64, push_sig [u8; 64] }  creator only, from 15 min after
+//!     expiry if nobody resolved by oracle in the 60 s window. Outcome = declared price > strike; flagged "manual".
 
 pub mod logic;
 
@@ -62,7 +63,7 @@ impl From<StrikeError> for ProgramError {
 impl From<LogicError> for ProgramError {
     fn from(e: LogicError) -> Self {
         msg!("price rejected: {:?}", e);
-        StrikeError::Price.into()
+        if e == LogicError::TooEarly { StrikeError::TooEarly.into() } else { StrikeError::Price.into() }
     }
 }
 
@@ -283,11 +284,12 @@ fn resolve_fallback(program_id: &Pubkey, accounts: &[AccountInfo], args: &[u8]) 
     let market = next_account_info(it)?;
     let pm = next_account_info(it)?;
 
-    let outcome = match args {
-        [OUTCOME_YES] => OUTCOME_YES,
-        [OUTCOME_NO] => OUTCOME_NO,
-        _ => return Err(StrikeError::BadArgs.into()),
-    };
+    if args.len() != 8 + 8 + 8 + 64 {
+        return Err(StrikeError::BadArgs.into());
+    }
+    let price = i64::from_le_bytes(args[0..8].try_into().unwrap());
+    let conf = u64::from_le_bytes(args[8..16].try_into().unwrap());
+    let publish_time = i64::from_le_bytes(args[16..24].try_into().unwrap());
     let mut r = read_record(program_id, record_acc)?;
     if !creator.is_signer || creator.key.to_bytes() != r.creator || market.key.to_bytes() != r.pm_market || pm.key != &PM_AMM_ID {
         return Err(StrikeError::BadAccount.into());
@@ -296,17 +298,19 @@ fn resolve_fallback(program_id: &Pubkey, accounts: &[AccountInfo], args: &[u8]) 
         return Err(StrikeError::AlreadyResolved.into());
     }
     let clock = Clock::get()?;
-    if clock.unix_timestamp < r.end_ts + FALLBACK_DELAY_SECS {
-        return Err(StrikeError::TooEarly.into());
-    }
+    let outcome = settle_manual(price, publish_time, r.strike, r.end_ts, clock.unix_timestamp)?;
     let bump = authority_pda(program_id, authority.key)?;
     cpi_resolve(pm, authority, market, outcome, bump)?;
     r.status = STATUS_FALLBACK;
     r.outcome = outcome;
+    r.settle_price = price;
+    r.settle_conf = conf;
+    r.settle_publish_time = publish_time;
+    r.settle_sig = args[24..88].try_into().unwrap();
     r.settle_slot = clock.slot;
     r.resolved_ts = clock.unix_timestamp;
     r.resolver = creator.key.to_bytes();
     r.pack(&mut record_acc.try_borrow_mut_data()?);
-    msg!("strike:fallback market={} outcome={}", market.key, outcome);
+    msg!("strike:manual market={} outcome={} declared_price={} publish_time={}", market.key, outcome, price, publish_time);
     Ok(())
 }

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 import type { StrikeRecord } from "../shared/strike.ts";
-import { dueToResolve, fastPoll } from "./logic.ts";
+import { dueForManual, dueToResolve, fastPoll } from "./logic.ts";
 
 const me = Keypair.generate().publicKey;
 const other = Keypair.generate().publicKey;
@@ -23,4 +23,10 @@ test("resolve timing: send the moment a price published at or after expiry is on
   assert.deepEqual(dueToResolve(rs, me, 1003, 999), []); // last price is from before expiry
   assert.deepEqual(dueToResolve(rs, me, 1003, 1000).map((r) => r.endTs), [1000]);
   assert.deepEqual(dueToResolve(rs, me, 1070, 1061).map((r) => r.endTs), [1060]); // 1000 missed its window
+});
+
+test("manual settlement: only our own markets still open 15 min after expiry", () => {
+  const rs = [rec(1000), rec(1000, other), rec(1000, me, 1), rec(2000)];
+  assert.deepEqual(dueForManual(rs, me, 1899), []);
+  assert.deepEqual(dueForManual(rs, me, 1900).map((r) => r.endTs), [1000]);
 });

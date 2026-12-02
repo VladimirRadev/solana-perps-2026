@@ -1,6 +1,7 @@
 // Client for the Strike resolver program (program/src/lib.rs): PDAs, instruction builders, account decoders.
 // Plain TypeScript with erasable syntax only, so Node runs it directly and Vite bundles it.
 import { Buffer } from "buffer";
+import bs58 from "bs58";
 import { PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY, TransactionInstruction } from "@solana/web3.js";
 import type { Connection } from "@solana/web3.js";
 
@@ -14,8 +15,8 @@ export const TOKEN_PROGRAM_ID = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9
 export const PRICE_SCALE = 1e8; // Pyth SOL/USD exponent is -8
 export const CENT = 1_000_000n; // strikes are whole cents
 export const WINDOW_SECS = 60; // program/src/logic.rs WINDOW_SECS
-export const FALLBACK_DELAY_SECS = 86_400;
-export const RECORD_LEN = 184;
+export const FALLBACK_DELAY_SECS = 900; // manual settlement opens 15 min after expiry
+export const RECORD_LEN = 248;
 
 const seed = (s: string) => Buffer.from(s);
 const pda = (seeds: Buffer[], program: PublicKey) => PublicKey.findProgramAddressSync(seeds, program)[0];
@@ -96,8 +97,16 @@ export function resolveIx(resolver: PublicKey, market: PublicKey): TransactionIn
   });
 }
 
-/** outcome: 1 = YES, 2 = NO. Creator only, 24 h after expiry. */
-export function fallbackIx(creator: PublicKey, market: PublicKey, outcome: 1 | 2): TransactionInstruction {
+export type PushUpdate = { sig: string; price: bigint; conf: bigint; publishTime: number };
+
+/** Manual settlement: creator only, from 15 min after expiry. The outcome follows from the declared Pyth update. */
+export function fallbackIx(creator: PublicKey, market: PublicKey, ev: PushUpdate): TransactionInstruction {
+  const data = Buffer.alloc(1 + 8 + 8 + 8 + 64);
+  data[0] = 2;
+  data.writeBigInt64LE(ev.price, 1);
+  data.writeBigUInt64LE(ev.conf, 9);
+  data.writeBigInt64LE(BigInt(ev.publishTime), 17);
+  Buffer.from(bs58.decode(ev.sig)).copy(data, 25);
   return new TransactionInstruction({
     programId: STRIKE_PROGRAM_ID,
     keys: [
@@ -107,13 +116,13 @@ export function fallbackIx(creator: PublicKey, market: PublicKey, outcome: 1 | 2
       { pubkey: market, isSigner: false, isWritable: true },
       { pubkey: PM_AMM_ID, isSigner: false, isWritable: false },
     ],
-    data: Buffer.from([2, outcome]),
+    data,
   });
 }
 
 export type StrikeRecord = {
   address: PublicKey;
-  status: number; // 0 open, 1 resolved by oracle, 2 creator fallback
+  status: number; // 0 open, 1 settled by oracle, 2 settled manually by the creator
   outcome: number; // 0 none, 1 YES, 2 NO
   seedBps: number;
   market: PublicKey;
@@ -128,6 +137,7 @@ export type StrikeRecord = {
   settleSlot: number;
   resolvedTs: number;
   resolver: PublicKey;
+  settleSig: string | null; // manual settlement: the Pyth push transaction the declared price came from
 };
 
 export function decodeRecord(address: PublicKey, d: Buffer): StrikeRecord | null {
@@ -150,6 +160,7 @@ export function decodeRecord(address: PublicKey, d: Buffer): StrikeRecord | null
     settleSlot: Number(d.readBigUInt64LE(136)),
     resolvedTs: Number(d.readBigInt64LE(144)),
     resolver: pk(152),
+    settleSig: d.subarray(184, 248).some((b) => b !== 0) ? bs58.encode(d.subarray(184, 248)) : null,
   };
 }
 
@@ -188,3 +199,53 @@ export const timeLabel = (ts: number) => new Date(ts * 1000).toISOString().slice
 
 /** Public ntfy.sh topic where the web app posts a burner address that needs devnet SOL; the keeper reads it. */
 export const GAS_TOPIC = "strike-pm-amm-devnet-gas-k7q2";
+
+export const PUSH_ORACLE_ID = new PublicKey("pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT");
+export const SOL_USD_FEED = "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d";
+const UPDATE_PRICE_FEED = Buffer.from([28, 9, 93, 150, 86, 153, 188, 115]);
+
+/**
+ * Decode the push oracle's update_price_feed instruction data: disc(8), message (u32 length + bytes), proof, treasury,
+ * shard, feed id. The message is a big-endian Pyth PriceFeedMessage: type 0, feed id, price, conf, exponent,
+ * publish time, ...
+ */
+export function decodePushUpdate(data: Uint8Array) {
+  const d = Buffer.from(data);
+  if (d.length < 12 || !d.subarray(0, 8).equals(UPDATE_PRICE_FEED)) return null;
+  const m = d.subarray(12, 12 + d.readUInt32LE(8));
+  if (m.length < 1 + 32 + 28 || m[0] !== 0) return null;
+  return {
+    feedId: m.subarray(1, 33).toString("hex"),
+    price: m.readBigInt64BE(33),
+    conf: m.readBigUInt64BE(41),
+    expo: m.readInt32BE(49),
+    publishTime: Number(m.readBigInt64BE(53)),
+  };
+}
+
+/**
+ * The first SOL/USD push update published at or after `endTs`, with its transaction signature: walks the push
+ * account's history back to `endTs`, then forward. Most transactions there are other programs reading the price;
+ * those (including v1 transactions this client cannot decode) are skipped.
+ */
+export async function findPushUpdate(conn: Connection, endTs: number): Promise<PushUpdate | null> {
+  const sigs: { signature: string; blockTime?: number | null }[] = [];
+  let before: string | undefined;
+  for (;;) {
+    const page = await conn.getSignaturesForAddress(SOL_USD_PUSH, { before, limit: 1000 }, "confirmed");
+    sigs.push(...page.filter((s) => !s.err));
+    if (page.length < 1000 || (page[page.length - 1].blockTime ?? 0) < endTs) break;
+    before = page[page.length - 1].signature;
+  }
+  for (const s of sigs.filter((s) => (s.blockTime ?? 0) >= endTs).reverse()) {
+    const tx = await conn.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" }).catch(() => null);
+    if (!tx) continue;
+    const keys = tx.transaction.message.staticAccountKeys;
+    for (const ix of tx.transaction.message.compiledInstructions) {
+      if (!keys[ix.programIdIndex]?.equals(PUSH_ORACLE_ID)) continue;
+      const u = decodePushUpdate(ix.data);
+      if (u && u.feedId === SOL_USD_FEED && u.expo === -8 && u.publishTime >= endTs) return { sig: s.signature, price: u.price, conf: u.conf, publishTime: u.publishTime };
+    }
+  }
+  return null;
+}

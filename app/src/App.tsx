@@ -322,7 +322,7 @@ function SettleStrip({ rows, board, now, busy, onSettle }: { rows: Row[]; board:
                 {busy === `settle-${row.rec.market}` ? "Settling…" : `Settle now with Pyth $${board.pyth.price.toFixed(3)}`}
               </button>
             ) : late ? (
-              <span className="muted">missed the {WINDOW_SECS} s oracle window; creator fallback after 24 h</span>
+              <span className="muted">missed the {WINDOW_SECS} s oracle window; the creator settles it by hand from 15 min after expiry (marked manual)</span>
             ) : (
               <span className="muted">waiting for the first Pyth update after expiry (~30 s)</span>
             )}
@@ -406,9 +406,16 @@ function SettledView({ board, now, busy, onSettle }: { board: Board; now: number
               <span>{timeLabel(rec.endTs)}</span>
               <span>above {strikeLabel(rec.strike)}</span>
               <span className={rec.outcome === 1 ? "up" : "down"}>{rec.outcome === 1 ? "YES" : "NO"}</span>
-              <span>{rec.status === 1 ? `Pyth $${usd(rec.settlePrice).toFixed(3)} ± ${usd(rec.settleConf).toFixed(3)}` : "creator fallback"}</span>
+              <span>
+                {rec.status === 2 && <b className="down">MANUAL · </b>}Pyth ${usd(rec.settlePrice).toFixed(3)} ± {usd(rec.settleConf).toFixed(3)}
+              </span>
               <span className="muted">
-                published +{rec.settlePublishTime - rec.endTs}s · settled by {short(rec.resolver.toBase58())}
+                published +{rec.settlePublishTime - rec.endTs}s · {rec.status === 2 ? "declared by the creator" : "settled by"} {short(rec.resolver.toBase58())}
+                {rec.settleSig && (
+                  <>
+                    {" "}· <a href={solscan("tx", rec.settleSig)} target="_blank" rel="noreferrer">Pyth push tx</a>
+                  </>
+                )}
               </span>
               <span>
                 <button className="link" onClick={() => openSettleTx(rec.address)}>settle tx</button> ·{" "}
@@ -561,7 +568,7 @@ function About() {
       </p>
       <h3>Trust model</h3>
       <ul>
-        <li>No admin key can choose an outcome. The creator can settle by hand only if nobody brought a valid Pyth price within the window, and only 24 hours after expiry; such rows are marked "creator fallback".</li>
+        <li>On the oracle path no key can choose the outcome. If nobody settles within the 60 s window (keeper and RPC down), that path is closed for good and the market's creator settles it by hand from 15 minutes after expiry, declaring the first Pyth push update after expiry and its transaction. The program cannot re-check that price, so this path trusts the creator; such rows are marked MANUAL on chain and here, with a link to the Pyth transaction.</li>
         <li>The Pyth devnet push feed updates about every 32 s, so the 60 s window holds about two prices and a settler could pick either; the keeper polls every 2 s and settles on the first one.</li>
         <li>Devnet only: test SOL and mock USDC. The pm-AMM program itself is not audited (its authors say so).</li>
       </ul>

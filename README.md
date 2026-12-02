@@ -157,8 +157,11 @@ Transaction evidence for create → trade → resolve → claim: [`docs/evidence
   32 s (measured), so that window holds about two prices and a settler could pick either; the keeper settles on the
   first. Pyth's off-chain Hermes and benchmarks APIs answer 401 without a key (checked 1 Dec), so posting a
   historical price for an exact second is not possible.
-- If nobody settles within 600 s, the creator can settle by hand only after 24 h; such markets are marked
-  "creator fallback" in the app.
+- If nobody settles within the 60 s window (keeper and every user offline, or an RPC outage), the oracle path is
+  closed for good. From 15 min after expiry the market's creator can then settle it by hand: the keeper does this
+  automatically for its markets, declaring the first Pyth push update published after expiry and that
+  transaction's signature. **This late path trusts the creator**: the program cannot re-check the declared price.
+  It is flagged "manual" in the market's record and shown as MANUAL, with a link to the Pyth transaction, in the app.
 - Only SOL/USD: the BTC and ETH push accounts on devnet were 4 and 14 days stale when checked.
 - The gas station is a convenience for judges (devnet SOL is scarce); it is rate-limited and has no value at risk.
 

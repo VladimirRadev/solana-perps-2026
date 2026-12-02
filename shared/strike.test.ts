@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Buffer } from "buffer";
 import { PublicKey } from "@solana/web3.js";
-import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, inWindow, pmMarketPda, recordPda, RECORD_LEN } from "./strike.ts";
+import bs58 from "bs58";
+import { marketIdFor, strikeUnits, createMarketIx, decodeRecord, decodePyth, decodePushUpdate, fallbackIx, inWindow, pmMarketPda, recordPda, RECORD_LEN } from "./strike.ts";
 
 test("market ids are deterministic and below 2^52", () => {
   const a = marketIdFor(1796133600, 7_350_000_000n);
@@ -37,7 +38,11 @@ test("record decoder reads the Rust layout", () => {
   d.fill(1, 16, 48); d.fill(2, 48, 80);
   d.writeBigUInt64LE(42n, 80); d.writeBigInt64LE(7_350_000_000n, 88); d.writeBigInt64LE(1796133600n, 96);
   d.writeBigInt64LE(7_300_000_000n, 112); d.writeBigInt64LE(1796133617n, 128); d.fill(3, 152, 184);
+  assert.equal(decodeRecord(PublicKey.default, d)!.settleSig, null); // oracle settlements carry no push signature
+  d.fill(4, 184, 248);
   const r = decodeRecord(PublicKey.default, d)!;
+  assert.equal(RECORD_LEN, 248);
+  assert.equal(r.settleSig, bs58.encode(Buffer.alloc(64, 4)));
   assert.equal(r.status, 1); assert.equal(r.outcome, 2); assert.equal(r.seedBps, 4321);
   assert.equal(r.marketId, 42n); assert.equal(r.strike, 7_350_000_000n); assert.equal(r.endTs, 1796133600);
   assert.equal(r.settlePrice, 7_300_000_000n); assert.equal(r.settlePublishTime, 1796133617);
@@ -54,4 +59,29 @@ test("Pyth decoder reads the real devnet SOL/USD account", () => {
   assert.equal(p.verified, true);
   assert.ok(inWindow(p.publishTime, 1_796_145_191) && !inWindow(p.publishTime, 1_796_145_192));
   assert.ok(inWindow(p.publishTime, 1_796_145_131) && !inWindow(p.publishTime, 1_796_145_130)); // 60 s window
+});
+
+test("push-oracle decoder reads a real devnet SOL/USD update transaction", () => {
+  // instruction data of tx 5R5SheCHGq8mfvUvkLUzoQTySRVumTLrn84BJ2NhdqvRPX1w5aN4ZhNTtJmtBaZQeCeA73fywiHbW6c4bEGKREfX
+  // (pythWSnsw… update_price_feed, block time 1796156573 = 1 Dec 2026 20:22:53 UTC)
+  const data = Buffer.from("HAldllaZvHNVAAAAAO8Ni2/aLOukHaFdQJXR2jkqDS+O0MbHvA9M+sjCgLVtAAAAAbYKf6QAAAAAACX5/P////gAAAAAaw8smQAAAABrDyyYAAAAAbZLA+AAAAAAACLbNwwAAACgl2MHH1PHB10hAeqzqn1OuqeUGF8Dnzvy9nZkMJBlwmTdkjxzHgCur6WiBchg9c7KTBxAhj2x8ZBIb1zRozRSsZkkrePBxggbsGZR1ZGFbwWDsxwKq65uVtt8T7BoDb0DnbEx8bchvhk2u4KKEyu8t4jTZTncwuGkrBQezPHn3+suzGPhcdX2R/EoGKBn0fH4jZDhkm0XsvXn6lRLDE+PcngwJeBDaXtewFacoxOIvjkmsEsyCy+GaDiniR4BrDYl5iY6JY1wNXEvIjH7WszkM0Ca7RAtaPO8+7m6qhzIAeo8nMwnHmhivkOVe6aZZFqJAADvDYtv2izrpB2hXUCV0do5Kg0vjtDGx7wPTPrIwoC1bQ==", "base64");
+  const u = decodePushUpdate(data)!;
+  assert.equal(u.feedId, "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d");
+  assert.equal(u.price, 7_349_108_644n);
+  assert.equal(u.conf, 2_488_828n);
+  assert.equal(u.expo, -8);
+  assert.equal(u.publishTime, 1_796_156_569);
+  assert.equal(decodePushUpdate(data.subarray(0, 40)), null);
+  assert.equal(decodePushUpdate(Buffer.concat([Buffer.alloc(8), data.subarray(8)])), null); // another instruction
+});
+
+test("manual settlement instruction carries the declared Pyth update", () => {
+  const sig = bs58.encode(Buffer.alloc(64, 9));
+  const ix = fallbackIx(PublicKey.default, pmMarketPda(1n), { price: 7_349_108_644n, conf: 2_488_828n, publishTime: 1_796_156_569, sig });
+  assert.equal(ix.data.length, 1 + 8 + 8 + 8 + 64);
+  assert.equal(ix.data[0], 2);
+  assert.equal(ix.data.readBigInt64LE(1), 7_349_108_644n);
+  assert.equal(ix.data.readBigUInt64LE(9), 2_488_828n);
+  assert.equal(ix.data.readBigInt64LE(17), 1_796_156_569n);
+  assert.ok(ix.data.subarray(25).equals(Buffer.alloc(64, 9)));
 });
