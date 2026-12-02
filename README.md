@@ -113,7 +113,9 @@ and a strike whose creation failed is retried on the next tick. Other people's m
 block the ladder, and market ids are random 64-bit numbers, so nobody can take one in advance.
 
 `npm run keeper:forever` wraps it in a restart loop that logs to `keeper/state/keeper.log`; start it detached with
-`setsid nohup scripts/keeper-forever.sh >/dev/null 2>&1 &` (or in `tmux`, or as a systemd user unit). Settings are
+`setsid nohup scripts/keeper-forever.sh >/dev/null 2>&1 &` (or in `tmux`, or as a systemd user unit). To survive a
+machine restart, add `@reboot cd <repo> && scripts/keeper-forever.sh` to the user crontab; the loop is single-instance,
+so a second start exits at once. Settings are
 environment variables at the top of `keeper/keeper.ts`: `CADENCE_SECS` (3600), `HORIZON` (2 expiries ahead),
 `LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (250), `GAS` (1), `GAS_LAMPORTS` (0.05 SOL), `GAS_PER_HOUR` (20),
 `GAS_SHARE` (0.5), `RPC_URL`,
