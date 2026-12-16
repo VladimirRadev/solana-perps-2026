@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Keypair } from "@solana/web3.js";
 import type { StrikeRecord } from "../shared/strike.ts";
-import { dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap, missingStrikes } from "./logic.ts";
+import { collectedFromEvents, dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap, missingStrikes, readState, writeState } from "./logic.ts";
 
 const me = Keypair.generate().publicKey;
 const other = Keypair.generate().publicKey;
@@ -72,4 +75,37 @@ test("ladder: only our own records count per (expiry, strike), and missing strik
   // spot moved since the first strikes were opened: fill up to the planned count, never more
   assert.deepEqual(missingStrikes([rec(1000, me, 0, 11n), rec(1000, me, 0, 21n)], me, 1000, ladder), [10n]);
   assert.deepEqual(missingStrikes([rec(1000, me, 1, 11n), rec(1000, me, 0, 21n), rec(1000, me, 0, 31n)], me, 1000, ladder), []);
+});
+
+test("state: an empty or corrupt collected.json is rebuilt from the event log instead of crashing the keeper", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keeper-state-"));
+  const done = join(dir, "collected.json");
+  const events = join(dir, "events.jsonl");
+  const ev = (e: object) => JSON.stringify({ at: "2026-12-15T14:00:40.000Z", ...e });
+  writeFileSync(events, [ev({ kind: "create", market: "A" }), ev({ kind: "collect", step: "claim_lp_residuals", market: "A" }),
+    ev({ kind: "collect", step: "claim_winnings", market: "A" }), ev({ kind: "collect", step: "claim_lp_residuals", market: "B" }),
+    ev({ kind: "collect", step: "claim_winnings", market: "C" }), '{"kind":"collect","step":"claim_win'].join("\n")); // last line cut short
+  const warnings: string[] = [];
+  const load = () => readState(done, () => collectedFromEvents(events), (m) => warnings.push(m));
+  assert.deepEqual(load(), ["A", "C"]); // missing file: rebuilt quietly; B only had its residuals claimed, so it is retried
+  assert.equal(warnings.length, 0);
+  writeFileSync(done, ""); // a write cut short by a crash or a disk error (15 Dec)
+  assert.deepEqual(load(), ["A", "C"]);
+  writeFileSync(done, '["A", "C');
+  assert.deepEqual(load(), ["A", "C"]);
+  assert.equal(warnings.length, 2);
+  writeFileSync(done, '["A"]');
+  assert.deepEqual(load(), ["A"]); // a readable file is the truth
+  assert.deepEqual(collectedFromEvents(join(dir, "none.jsonl")), []);
+});
+
+test("state: a failed write leaves the previous file whole", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keeper-state-"));
+  const file = join(dir, "collected.json");
+  writeState(file, ["A"]);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), ["A"]);
+  assert.equal(existsSync(file + ".tmp"), false);
+  mkdirSync(file + ".tmp"); // makes the next write fail, as the disk did with EIO on 15 Dec
+  assert.throws(() => writeState(file, ["A", "B"]));
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), ["A"]);
 });

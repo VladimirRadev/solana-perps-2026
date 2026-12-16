@@ -1,4 +1,5 @@
 // Pure decisions of the keeper (no RPC), unit-tested in keeper/logic.test.ts.
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { PublicKey } from "@solana/web3.js";
 import { FALLBACK_DELAY_SECS, WINDOW_SECS, inWindow } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
@@ -59,4 +60,35 @@ export const gasDailyCap = (spareSol: number, gasSol: number, daysLeft: number, 
 export function missingStrikes(records: StrikeRecord[], keeper: PublicKey, endTs: number, ladder: bigint[]) {
   const have = records.filter((r) => r.endTs === endTs && r.creator.equals(keeper)).map((r) => r.strike);
   return ladder.filter((k) => !have.includes(k)).slice(0, Math.max(0, ladder.length - have.length));
+}
+
+/** A state file's JSON, or `fallback()` when it is missing, or (with a loud warning) empty or corrupt: on 15 Dec a disk
+ * error cut a write short, and JSON.parse("") at startup crash-looped the keeper 1,461 times. */
+export function readState<T>(file: string, fallback: () => T, warn: (msg: string) => void): T {
+  if (!existsSync(file)) return fallback();
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    warn(`STATE FILE UNREADABLE ${file} (${(e as Error).message}); recovering without it`);
+    return fallback();
+  }
+}
+
+/** Write a state file through a temp file and a rename, so a crash or disk error mid-write leaves the old file whole. */
+export function writeState(file: string, data: unknown) {
+  writeFileSync(file + ".tmp", JSON.stringify(data));
+  renameSync(file + ".tmp", file);
+}
+
+/** Markets whose winnings the keeper has claimed, per the event log; lines that do not parse are skipped. */
+export function collectedFromEvents(file: string): string[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").split("\n").flatMap((l) => {
+    try {
+      const e = JSON.parse(l);
+      return e.kind === "collect" && e.step === "claim_winnings" ? [String(e.market)] : [];
+    } catch {
+      return [];
+    }
+  });
 }

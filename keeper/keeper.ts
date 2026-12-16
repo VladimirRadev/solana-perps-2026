@@ -5,7 +5,7 @@
 //
 // Run: npm run keeper            (env: see CONFIG below)
 import { createRequire } from "node:module";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,7 +43,7 @@ import {
 } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
 import { fairYesProb, ladderStrikes, pace, realizedVol, seedBps } from "../shared/pricing.ts";
-import { dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap, missingStrikes } from "./logic.ts";
+import { collectedFromEvents, dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap, missingStrikes, readState, writeState } from "./logic.ts";
 import type { Grant } from "./logic.ts";
 import type { Sample } from "../shared/pricing.ts";
 
@@ -86,13 +86,14 @@ const samplesFile = join(CONFIG.stateDir, "samples.json");
 const eventsFile = join(CONFIG.stateDir, "events.jsonl");
 const doneFile = join(CONFIG.stateDir, "collected.json");
 const gasFile = join(CONFIG.stateDir, "gas.json");
-let samples: Sample[] = existsSync(samplesFile) ? JSON.parse(readFileSync(samplesFile, "utf8")) : [];
-const collected = new Set<string>(existsSync(doneFile) ? JSON.parse(readFileSync(doneFile, "utf8")) : []);
-// gas station state: last ntfy message id read, and an append-only log of grants (wallet, unix seconds)
-const gasState: { since: string; grants: Grant[] } = { since: "10m", grants: [], ...(existsSync(gasFile) ? JSON.parse(readFileSync(gasFile, "utf8")) : {}) };
-const saveGas = () => (writeFileSync(gasFile + ".tmp", JSON.stringify(gasState)), renameSync(gasFile + ".tmp", gasFile));
-
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(0, 19) + "Z", ...a);
+let samples: Sample[] = readState(samplesFile, () => [], log);
+// done list; if it is lost, the event log rebuilds it (a market missing from both is only re-checked, see collect)
+const collected = new Set<string>(readState(doneFile, () => collectedFromEvents(eventsFile), log));
+// gas station state: last ntfy message id read, and an append-only log of grants (wallet, unix seconds)
+const gasState: { since: string; grants: Grant[] } = { since: "10m", grants: [], ...readState(gasFile, () => ({}), log) };
+const saveGas = () => writeState(gasFile, gasState);
+
 const event = (e: Record<string, unknown>) => appendFileSync(eventsFile, JSON.stringify({ at: new Date().toISOString(), ...e }) + "\n");
 
 /** One-line error: the message, plus the program log line that says why (a failed simulation's message alone does not). */
@@ -112,7 +113,7 @@ function recordSample(publishTime: number, price: number) {
   samples.push({ t: publishTime, p: price });
   const cutoff = publishTime - 6 * 3600; // realised vol over the last 6 hours
   samples = samples.filter((s) => s.t >= cutoff);
-  writeFileSync(samplesFile, JSON.stringify(samples));
+  writeState(samplesFile, samples);
 }
 
 const warned = new Set<string>();
@@ -253,8 +254,9 @@ async function collect(records: StrikeRecord[]) {
     const key = r.market.toBase58();
     try {
       if (await client.fetchLpPosition(r.market, keeper.publicKey)) {
-        const sig = await client.send.claimLpResiduals(r.market);
-        event({ kind: "collect", step: "claim_lp_residuals", market: key, sig });
+        // 0x177b NoResidualsToClaim: an earlier try claimed them and failed before claim_winnings, so go on to that
+        const sig = await client.send.claimLpResiduals(r.market).catch((e: unknown) => (why(e).includes("0x177b") ? null : Promise.reject(e)));
+        if (sig) event({ kind: "collect", step: "claim_lp_residuals", market: key, sig });
       }
       const sig = await client.send.claimWinnings(r.market);
       log(`collected LP from ${key} sig=${sig}`);
@@ -267,7 +269,7 @@ async function collect(records: StrikeRecord[]) {
       log(`collect ${key} failed (try ${n}):`, why(e));
       if (n >= 3) collected.add(key); // give up after 3 tries; the position can still be claimed by hand
     }
-    writeFileSync(doneFile, JSON.stringify([...collected]));
+    writeState(doneFile, [...collected]);
   }
 }
 
