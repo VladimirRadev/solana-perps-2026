@@ -61,7 +61,7 @@ const CONFIG = {
   horizon: Number(env("HORIZON", "2")), // keep markets open for the next N expiries (each market lives N hours)
   offsets: env("LADDER", "-0.8,0,0.8").split(",").map(Number), // strikes at spot * exp(k * sd)
   stepUsd: Number(env("STEP_USD", "0.1")),
-  liquidityUsdc: Number(env("LIQUIDITY_USDC", "250")),
+  liquidityUsdc: Number(env("LIQUIDITY_USDC", "40")), // mUSDC per market; the faucet is off, so 24 h of markets must fit the balance
   pmRentLamports: Number(env("PM_RENT_LAMPORTS", String(0.05 * LAMPORTS_PER_SOL))), // rent the PDA pays per market
   minSolForCreate: Number(env("MIN_SOL", "0.1")),
   // budget pacing: spread the SOL above MIN_SOL over the expiries left until UNTIL (end of judging, 15 Dec 23:00 Sofia)

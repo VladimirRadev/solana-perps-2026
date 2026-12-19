@@ -31,7 +31,7 @@ loss without an options desk.
 1. **Ladder.** Every hour the keeper opens markets for the expiries one and two hours ahead: strikes at
    spot·e^(k·σ√τ) for k ∈ {−0.8, 0, +0.8}, rounded to $0.10, with σ the realised volatility of the Pyth feed.
 2. **Fair seed.** Each market is a pm-AMM binary market created with `initial_price_bps` = P(S_T > K) = N(d₂)
-   (zero-drift lognormal), then funded with 250 mUSDC of liquidity in the same transaction.
+   (zero-drift lognormal), then funded with 40 mUSDC of liquidity in the same transaction.
 3. **Trade.** Higher buys YES, Lower buys NO, through `swap` on the pm-AMM with exact quotes; sell any time.
 4. **Settle.** The Strike program is the pm-AMM `market.authority` of every Strike market (a program-derived
    address), so only it can resolve them, and it resolves only from the Pyth SOL/USD push account:
@@ -118,7 +118,7 @@ block the ladder, and market ids are random 64-bit numbers, so nobody can take o
 machine restart, add `@reboot cd <repo> && scripts/keeper-forever.sh` to the user crontab; the loop is single-instance,
 so a second start exits at once. Settings are
 environment variables at the top of `keeper/keeper.ts`: `CADENCE_SECS` (3600), `HORIZON` (2 expiries ahead),
-`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (250), `GAS` (1), `GAS_LAMPORTS` (0.05 SOL), `GAS_PER_HOUR` (20),
+`LADDER` (−0.8,0,0.8), `LIQUIDITY_USDC` (40), `GAS` (1), `GAS_LAMPORTS` (0.05 SOL), `GAS_PER_HOUR` (20),
 `GAS_SHARE` (0.5), `RPC_URL`,
 and the budget settings `COST_SOL` (SOL per market) and `UNTIL` (end of judging).
 
