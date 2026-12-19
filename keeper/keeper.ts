@@ -22,6 +22,7 @@ import {
 import type { TransactionInstruction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
+  FALLBACK_DELAY_SECS,
   GAS_TOPIC,
   PM_AMM_ID,
   WINDOW_SECS,
@@ -43,7 +44,7 @@ import {
 } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
 import { fairYesProb, ladderStrikes, pace, realizedVol, seedBps } from "../shared/pricing.ts";
-import { collectedFromEvents, dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap, missingStrikes, readState, writeState } from "./logic.ts";
+import { collectedFromEvents, dueForManual, dueToResolve, eachExpiry, fastPoll, gasAllowed, gasBatch, gasDailyCap, manualAccepts, missingStrikes, readState, writeState } from "./logic.ts";
 import type { Grant } from "./logic.ts";
 import type { Sample } from "../shared/pricing.ts";
 
@@ -170,17 +171,23 @@ function warnMissed(now: number) {
 const history = new Connection(CONFIG.historyRpc, "confirmed");
 let manualBusy = false;
 const manualTried = new Map<number, number>(); // expiry -> last attempt (unix s)
+const unsettleable = new Set<number>(); // expiries with no Pyth update in the 15 min after: the program refuses them
 async function manualDue(now: number) {
-  const due = dueForManual(records, keeper.publicKey, now).filter((r) => now - (manualTried.get(r.endTs) ?? 0) > 300);
+  const due = dueForManual(records, keeper.publicKey, now).filter((r) => !unsettleable.has(r.endTs) && now - (manualTried.get(r.endTs) ?? 0) > 300);
   if (manualBusy || !due.length) return;
   manualBusy = true;
   try {
-    for (const endTs of new Set(due.map((r) => r.endTs))) {
+    await eachExpiry(due.map((r) => r.endTs), async (endTs) => {
       manualTried.set(endTs, now);
       const u = await findPushUpdate(history, endTs);
       if (!u) {
         log(`manual settlement ${timeLabel(endTs)}: no Pyth push update found yet, retry in 5 min`);
-        continue;
+        return;
+      }
+      if (!manualAccepts(u.publishTime, endTs)) {
+        unsettleable.add(endTs);
+        log(`manual settlement ${timeLabel(endTs)} impossible: the first Pyth push after expiry was published +${u.publishTime - endTs} s (limit ${FALLBACK_DELAY_SECS} s); not retried`);
+        return;
       }
       const batch = due.filter((r) => r.endTs === endTs);
       for (let i = 0; i < batch.length; i += 3) {
@@ -192,9 +199,7 @@ async function manualDue(now: number) {
           event({ kind: "manual", market: r.market.toBase58(), strike: r.strike.toString(), endTs, price: String(u.price), publishTime: u.publishTime, pushSig: u.sig, sig });
         }
       }
-    }
-  } catch (e) {
-    log("manual settlement error (retry in 5 min):", why(e));
+    }, (endTs, e) => log(`manual settlement ${timeLabel(endTs)} error (retry in 5 min):`, why(e)));
   } finally {
     manualBusy = false;
     lastRecordsAt = 0;

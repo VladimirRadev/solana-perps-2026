@@ -18,6 +18,22 @@ export const dueToResolve = (records: StrikeRecord[], keeper: PublicKey, now: nu
 export const dueForManual = (records: StrikeRecord[], keeper: PublicKey, now: number) =>
   records.filter((r) => ownOpen(r, keeper) && now >= r.endTs + FALLBACK_DELAY_SECS);
 
+/** Run `settle` once per expiry, newest first (its history walk is the shortest), each failure reported and skipped:
+ * on 19 Dec one expiry the program refuses forever (0x5) ended every pass, and 17 newer expiries waited for days. */
+export async function eachExpiry(endTs: number[], settle: (endTs: number) => Promise<void>, fail: (endTs: number, e: unknown) => void) {
+  for (const t of [...new Set(endTs)].sort((a, b) => b - a)) {
+    try {
+      await settle(t);
+    } catch (e) {
+      fail(t, e);
+    }
+  }
+}
+
+/** The program's bound for manual settlement (program/src/logic.rs settle_manual): the declared Pyth update must be
+ * published within 15 min after expiry. When the first update after expiry is later, no valid one exists. */
+export const manualAccepts = (publishTime: number, endTs: number) => publishTime >= endTs && publishTime <= endTs + FALLBACK_DELAY_SECS;
+
 const walletAddress = (text: string) => {
   try {
     const pk = new PublicKey(text.trim());
