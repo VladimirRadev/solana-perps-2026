@@ -18,16 +18,13 @@ export const dueToResolve = (records: StrikeRecord[], keeper: PublicKey, now: nu
 export const dueForManual = (records: StrikeRecord[], keeper: PublicKey, now: number) =>
   records.filter((r) => ownOpen(r, keeper) && now >= r.endTs + FALLBACK_DELAY_SECS);
 
-/** Run `settle` once per expiry, newest first (its history walk is the shortest), each failure reported and skipped:
- * on 19 Dec one expiry the program refuses forever (0x5) ended every pass, and 17 newer expiries waited for days. */
-export async function eachExpiry(endTs: number[], settle: (endTs: number) => Promise<void>, fail: (endTs: number, e: unknown) => void) {
-  for (const t of [...new Set(endTs)].sort((a, b) => b - a)) {
-    try {
-      await settle(t);
-    } catch (e) {
-      fail(t, e);
-    }
-  }
+/** The one expiry to settle by hand in this pass: the newest due one, skipping expiries tried in the last 5 min and
+ * those the program can never accept. One per pass, newest first: on 19 Dec the 16 Dec 18:00 expiry failed every
+ * try (0x5) and ended each all-expiries pass, so 17 newer ones waited for days; and checking one 2-day-old expiry
+ * walks ~13 min of push-account history, so a pass over old ones would hold up new ones for hours. */
+export function nextManual(records: StrikeRecord[], keeper: PublicKey, now: number, tried: Map<number, number>, skip: Set<number>) {
+  const ts = dueForManual(records, keeper, now).map((r) => r.endTs).filter((t) => !skip.has(t) && now - (tried.get(t) ?? 0) > 300);
+  return ts.length ? Math.max(...ts) : undefined;
 }
 
 /** The program's bound for manual settlement (program/src/logic.rs settle_manual): the declared Pyth update must be

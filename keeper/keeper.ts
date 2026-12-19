@@ -44,7 +44,7 @@ import {
 } from "../shared/strike.ts";
 import type { StrikeRecord } from "../shared/strike.ts";
 import { fairYesProb, ladderStrikes, pace, realizedVol, seedBps } from "../shared/pricing.ts";
-import { collectedFromEvents, dueForManual, dueToResolve, eachExpiry, fastPoll, gasAllowed, gasBatch, gasDailyCap, manualAccepts, missingStrikes, readState, writeState } from "./logic.ts";
+import { collectedFromEvents, dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap, manualAccepts, missingStrikes, nextManual, readState, writeState } from "./logic.ts";
 import type { Grant } from "./logic.ts";
 import type { Sample } from "../shared/pricing.ts";
 
@@ -87,6 +87,7 @@ const samplesFile = join(CONFIG.stateDir, "samples.json");
 const eventsFile = join(CONFIG.stateDir, "events.jsonl");
 const doneFile = join(CONFIG.stateDir, "collected.json");
 const gasFile = join(CONFIG.stateDir, "gas.json");
+const unsettleableFile = join(CONFIG.stateDir, "unsettleable.json");
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(0, 19) + "Z", ...a);
 let samples: Sample[] = readState(samplesFile, () => [], log);
 // done list; if it is lost, the event log rebuilds it (a market missing from both is only re-checked, see collect)
@@ -171,35 +172,37 @@ function warnMissed(now: number) {
 const history = new Connection(CONFIG.historyRpc, "confirmed");
 let manualBusy = false;
 const manualTried = new Map<number, number>(); // expiry -> last attempt (unix s)
-const unsettleable = new Set<number>(); // expiries with no Pyth update in the 15 min after: the program refuses them
+// expiries with no Pyth update in the 15 min after: the program refuses them forever; kept so a restart skips them
+const unsettleable = new Set<number>(readState(unsettleableFile, () => [], log));
 async function manualDue(now: number) {
-  const due = dueForManual(records, keeper.publicKey, now).filter((r) => !unsettleable.has(r.endTs) && now - (manualTried.get(r.endTs) ?? 0) > 300);
-  if (manualBusy || !due.length) return;
+  const endTs = manualBusy ? undefined : nextManual(records, keeper.publicKey, now, manualTried, unsettleable);
+  if (endTs === undefined) return;
   manualBusy = true;
+  manualTried.set(endTs, now);
   try {
-    await eachExpiry(due.map((r) => r.endTs), async (endTs) => {
-      manualTried.set(endTs, now);
-      const u = await findPushUpdate(history, endTs);
-      if (!u) {
-        log(`manual settlement ${timeLabel(endTs)}: no Pyth push update found yet, retry in 5 min`);
-        return;
+    const u = await findPushUpdate(history, endTs);
+    if (!u) {
+      log(`manual settlement ${timeLabel(endTs)}: no Pyth push update found yet, retry in 5 min`);
+      return;
+    }
+    if (!manualAccepts(u.publishTime, endTs)) {
+      unsettleable.add(endTs);
+      writeState(unsettleableFile, [...unsettleable]);
+      log(`manual settlement ${timeLabel(endTs)} impossible: the first Pyth push after expiry was published +${u.publishTime - endTs} s (limit ${FALLBACK_DELAY_SECS} s); not retried`);
+      return;
+    }
+    const batch = dueForManual(records, keeper.publicKey, now).filter((r) => r.endTs === endTs);
+    for (let i = 0; i < batch.length; i += 3) {
+      const part = batch.slice(i, i + 3);
+      const sig = await send(part.map((r) => fallbackIx(keeper.publicKey, r.market, u)), 100_000 * part.length);
+      for (const r of part) {
+        r.status = 2;
+        log(`settled MANUALLY ${strikeLabel(r.strike)} @ ${timeLabel(endTs)} from Pyth push ${u.sig} (published +${u.publishTime - endTs} s) sig=${sig}`);
+        event({ kind: "manual", market: r.market.toBase58(), strike: r.strike.toString(), endTs, price: String(u.price), publishTime: u.publishTime, pushSig: u.sig, sig });
       }
-      if (!manualAccepts(u.publishTime, endTs)) {
-        unsettleable.add(endTs);
-        log(`manual settlement ${timeLabel(endTs)} impossible: the first Pyth push after expiry was published +${u.publishTime - endTs} s (limit ${FALLBACK_DELAY_SECS} s); not retried`);
-        return;
-      }
-      const batch = due.filter((r) => r.endTs === endTs);
-      for (let i = 0; i < batch.length; i += 3) {
-        const part = batch.slice(i, i + 3);
-        const sig = await send(part.map((r) => fallbackIx(keeper.publicKey, r.market, u)), 100_000 * part.length);
-        for (const r of part) {
-          r.status = 2;
-          log(`settled MANUALLY ${strikeLabel(r.strike)} @ ${timeLabel(endTs)} from Pyth push ${u.sig} (published +${u.publishTime - endTs} s) sig=${sig}`);
-          event({ kind: "manual", market: r.market.toBase58(), strike: r.strike.toString(), endTs, price: String(u.price), publishTime: u.publishTime, pushSig: u.sig, sig });
-        }
-      }
-    }, (endTs, e) => log(`manual settlement ${timeLabel(endTs)} error (retry in 5 min):`, why(e)));
+    }
+  } catch (e) {
+    log(`manual settlement ${timeLabel(endTs)} error (retry in 5 min):`, why(e));
   } finally {
     manualBusy = false;
     lastRecordsAt = 0;

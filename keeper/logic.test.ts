@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Keypair } from "@solana/web3.js";
 import type { StrikeRecord } from "../shared/strike.ts";
-import { collectedFromEvents, dueForManual, dueToResolve, eachExpiry, fastPoll, gasAllowed, gasBatch, gasDailyCap, manualAccepts, missingStrikes, readState, writeState } from "./logic.ts";
+import { collectedFromEvents, dueForManual, dueToResolve, fastPoll, gasAllowed, gasBatch, gasDailyCap, manualAccepts, missingStrikes, nextManual, readState, writeState } from "./logic.ts";
 
 const me = Keypair.generate().publicKey;
 const other = Keypair.generate().publicKey;
@@ -34,17 +34,17 @@ test("manual settlement: only our own markets still open 15 min after expiry", (
   assert.deepEqual(dueForManual(rs, me, 1900).map((r) => r.endTs), [1000]);
 });
 
-test("manual settlement: a failing expiry never blocks the others, and the newest go first", async () => {
-  // 19 Dec: the 16 Dec 18:00 expiry failed every try (0x5) and stopped the pass, so 17 newer expiries waited for days
-  const tried: number[] = [];
-  const failed: number[] = [];
-  const settle = async (t: number) => {
-    tried.push(t);
-    if (t === 1000) throw new Error("custom program error: 0x5");
-  };
-  await eachExpiry([1000, 2000, 1000, 3000], settle, (t) => failed.push(t));
-  assert.deepEqual(tried, [3000, 2000, 1000]); // once per expiry, newest (cheapest history walk) first
-  assert.deepEqual(failed, [1000]);
+test("manual settlement: one expiry per pass, the newest due; a failing or never-settleable one blocks nothing", () => {
+  // 19 Dec: the 16 Dec 18:00 expiry failed every try (0x5) and stopped the pass, so 17 newer expiries waited for days;
+  // and checking one 2-day-old expiry walks ~13 min of history, so a whole pass of old ones held new ones for hours
+  const rs = [rec(1000), rec(1000, me, 0, 2n), rec(2000), rec(3000), rec(3000, other), rec(4000, me, 1)];
+  const now = 5000;
+  assert.equal(nextManual(rs, me, now, new Map(), new Set()), 3000); // newest due (4000 is settled, others' ignored)
+  assert.equal(nextManual(rs, me, now, new Map([[3000, now - 300]]), new Set()), 2000); // 3000 failed < 5 min ago
+  assert.equal(nextManual(rs, me, now, new Map([[3000, now - 301]]), new Set()), 3000); // retried after 5 min
+  assert.equal(nextManual(rs, me, now, new Map([[3000, now]]), new Set([2000])), 1000); // 2000 can never be settled
+  assert.equal(nextManual(rs, me, now, new Map(), new Set([1000, 2000, 3000])), undefined);
+  assert.equal(nextManual(rs, me, 2899, new Map(), new Set()), 1000); // 2000 opens for manual settlement at 2900
 });
 
 test("manual settlement: the program takes only an update published within 15 min after expiry", () => {
