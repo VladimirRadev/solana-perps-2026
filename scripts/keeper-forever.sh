@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Keep the keeper running: restart it 5 s after any exit, append everything to keeper/state/keeper.log.
-# Start detached:  setsid nohup scripts/keeper-forever.sh >/dev/null 2>&1 &
+# Start detached:  nohup scripts/keeper-forever.sh >/dev/null 2>&1 &
 # Stop:            kill $(cat keeper/state/forever.pid)      (stops the loop and the keeper)
 # A second start while one loop is alive exits at once, so an autostart entry and a manual start cannot double up.
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p keeper/state
 pidf=keeper/state/forever.pid
-if [ -f $pidf ] && grep -q keeper-forever "/proc/$(cat $pidf)/cmdline" 2>/dev/null; then
+if [ -f $pidf ] && ps -p "$(cat $pidf)" -o command= 2>/dev/null | grep -q keeper-forever; then
   echo "keeper loop already running as PID $(cat $pidf)"
   exit 0
 fi
